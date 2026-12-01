@@ -215,7 +215,7 @@ def replay_recipe(
     prepared: list[tuple[RecipeStep, dict[str, Any]]] = []
     for step in planned_steps:
         prepared.append((step, _hydrate_step_args(step)))
-    _validate_application_blueprint_replay_metadata(prepared)
+    _validate_application_blueprint_replay_metadata(prepared, target_dir=target_dir)
 
     executed: list[str] = []
     for step, args in prepared:
@@ -236,10 +236,13 @@ def replay_recipe(
 
 def _validate_application_blueprint_replay_metadata(
     prepared: list[tuple[RecipeStep, dict[str, Any]]],
+    *,
+    target_dir: Path,
 ) -> None:
     """Reject blueprint drift across the full selection before the first write."""
     from arclith_cli.application_blueprint_recipe import (
         validate_application_recipe_metadata,
+        validate_state_machine_migration_recipe_chain,
     )
 
     for step, args in prepared:
@@ -249,6 +252,10 @@ def _validate_application_blueprint_replay_metadata(
             validate_application_recipe_metadata(
                 str(args.get("profile", "minimal")), args
             )
+    validate_state_machine_migration_recipe_chain(
+        [(step.command, args) for step, args in prepared],
+        target_dir=target_dir,
+    )
 
 
 def plan_replay_steps(

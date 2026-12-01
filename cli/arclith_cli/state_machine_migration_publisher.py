@@ -7,7 +7,9 @@ from pathlib import Path
 
 from arclith_cli.atomic_writes import (
     FilePublication,
+    remove_text_file_if_unchanged,
     replace_text_file_if_unchanged,
+    validate_file_targets,
     write_new_text_file,
 )
 from arclith_cli.state_machine_migration import StateMachineMigrationPlan
@@ -35,6 +37,10 @@ def apply_state_machine_migration(
 ) -> StateMachineMigrationPublication:
     """Apply a fully preflighted migration and compensate partial publication."""
 
+    validate_file_targets(
+        plan.project_dir,
+        (*plan.creations, *plan.replacements, *plan.preserved),
+    )
     created: list[FilePublication] = []
     replaced: list[FilePublication] = []
     try:
@@ -122,22 +128,9 @@ def _remove_creations(
 ) -> tuple[Path, ...]:
     unresolved: list[Path] = []
     for publication in reversed(created):
-        try:
-            identity = publication.path.lstat()
-            if (identity.st_dev, identity.st_ino) != (
-                publication.device,
-                publication.inode,
-            ):
-                unresolved.append(publication.path)
-                continue
-            if (
-                publication.path.read_text(encoding="utf-8")
-                != contents[publication.path]
-            ):
-                unresolved.append(publication.path)
-                continue
-            publication.path.unlink()
-        except OSError:
+        if not remove_text_file_if_unchanged(
+            publication,
+            expected=contents[publication.path].encode("utf-8"),
+        ):
             unresolved.append(publication.path)
-            continue
     return tuple(unresolved)

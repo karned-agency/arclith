@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, TypeAlias
 
+from arclith_cli.atomic_writes import validate_file_targets
 from arclith_cli.application_blueprint_files import with_package_initializers
 from arclith_cli.application_blueprints import (
     application_blueprint_digest,
@@ -65,8 +66,21 @@ def plan_state_machine_migration(
     entity = _require_entity(project_dir, entity_name)
     feature = normalize_public_feature_name(feature_name or entity.snake)
     manifest_path = project_dir / ".arclith" / "features" / f"{feature}.yaml"
+    validate_file_targets(project_dir, (manifest_path,))
+    paths = detect_project_paths(project_dir)
     previous = load_feature_manifest(manifest_path)
-    _validate_previous_manifest(previous, blueprint.name, blueprint.version, entity, feature)
+    _validate_previous_manifest(
+        previous,
+        blueprint.name,
+        blueprint.version,
+        entity,
+        feature,
+        entity_module=paths.import_path(
+            "domain",
+            "models",
+            entity.file_path.stem,
+        ),
+    )
 
     previous_spec = StateMachineSpec.from_parameters(previous.parameters)
     if previous.operations != previous_spec.operations:
@@ -76,7 +90,6 @@ def plan_state_machine_migration(
     target_spec = StateMachineSpec.from_parameters(parameters)
     _validate_additive_transition_migration(previous_spec, target_spec)
 
-    paths = detect_project_paths(project_dir)
     previous_files = with_package_initializers(
         paths,
         render_application_blueprint(
@@ -99,6 +112,7 @@ def plan_state_machine_migration(
             creating_entity=False,
         ),
     )
+    validate_file_targets(project_dir, (*target_files, manifest_path))
     removed = set(previous_files) - set(target_files)
     if removed:
         labels = ", ".join(
@@ -120,6 +134,11 @@ def plan_state_machine_migration(
             creations[path] = target_content
             continue
         if target_content == previous_content:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(
+                    "State-machine migration requires preserved generated files to "
+                    f"remain regular files: {path.relative_to(project_dir)}"
+                )
             preserved.append(path)
             continue
         _require_canonical_file(
@@ -172,11 +191,17 @@ def _validate_previous_manifest(
     blueprint_version: int,
     entity: EntityInfo,
     feature: str,
+    *,
+    entity_module: str,
 ) -> None:
     if manifest.feature != feature:
         raise ValueError("State-machine migration feature does not match its manifest")
     if manifest.entity is None or manifest.entity.name != entity.pascal:
         raise ValueError("State-machine migration entity does not match its manifest")
+    if manifest.entity.module != entity_module:
+        raise ValueError(
+            "State-machine migration entity module does not match the detected project"
+        )
     if manifest.blueprint.name != blueprint_name or manifest.blueprint.version != blueprint_version:
         raise ValueError("State-machine migration requires the installed state-machine blueprint")
     if manifest.parameters is None or manifest.digests is None:

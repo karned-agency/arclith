@@ -1,6 +1,4 @@
 import keyword
-import os
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -8,7 +6,12 @@ from typing import Any, Mapping
 import typer
 from rich.console import Console
 
-from arclith_cli.atomic_writes import FilePublication, write_new_text_file
+from arclith_cli.atomic_writes import (
+    FilePublication,
+    remove_text_file_if_unchanged,
+    validate_file_targets,
+    write_new_text_file,
+)
 from arclith_cli.application_blueprints import (
     ApplicationBlueprintSpec,
     application_blueprint_digest,
@@ -415,62 +418,7 @@ def _remove_unchanged_publication(
 ) -> None:
     """Atomically detach a path, then delete only the inode we published."""
 
-    try:
-        quarantine_dir = Path(
-            tempfile.mkdtemp(
-                dir=publication.path.parent,
-                prefix=f".{publication.path.name}.",
-                suffix=".rollback",
-            )
-        )
-    except OSError:
-        return
-    quarantine = quarantine_dir / "published"
-    try:
-        try:
-            publication.path.rename(quarantine)
-        except OSError:
-            return
-        try:
-            identity = quarantine.lstat()
-            unchanged = (
-                (identity.st_dev, identity.st_ino)
-                == (publication.device, publication.inode)
-                and quarantine.read_bytes() == planned
-            )
-        except OSError:
-            unchanged = False
-        if unchanged:
-            try:
-                quarantine.unlink()
-            except OSError:
-                # Rollback cleanup is best-effort; keep the private quarantine
-                # rather than mask the application error being compensated.
-                pass
-            return
-        _restore_quarantined_file(quarantine, publication.path)
-    finally:
-        try:
-            quarantine_dir.rmdir()
-        except OSError:
-            # A non-empty quarantine preserves concurrently written content.
-            pass
-
-
-def _restore_quarantined_file(quarantine: Path, target: Path) -> None:
-    """Restore a moved concurrent regular file without replacing a newer path."""
-
-    if quarantine.is_symlink() or not quarantine.is_file():
-        return
-    try:
-        os.link(quarantine, target)
-    except OSError:
-        return
-    try:
-        quarantine.unlink()
-    except OSError:
-        # Both hard links preserve the same bytes; cleanup remains best-effort.
-        pass
+    remove_text_file_if_unchanged(publication, expected=planned)
 
 
 def _remove_empty_directories(directories: list[_CreatedDirectory]) -> None:
@@ -489,19 +437,8 @@ def _remove_empty_directories(directories: list[_CreatedDirectory]) -> None:
 
 def _validate_target_paths(project_dir: Path, targets: tuple[Path, ...]) -> None:
     """Reject target and ancestor collisions before any filesystem write."""
-    for target in targets:
-        if target.is_symlink() or (target.exists() and not target.is_file()):
-            raise ValueError(
-                f"Application blueprint target is not a file: {target.relative_to(project_dir)}"
-            )
-        for parent in target.parents:
-            if parent == project_dir:
-                break
-            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
-                raise ValueError(
-                    "Application blueprint parent must be a directory without symlinks: "
-                    f"{parent.relative_to(project_dir)}"
-                )
+
+    validate_file_targets(project_dir, targets)
 
 
 def add_application_blueprint_cmd(

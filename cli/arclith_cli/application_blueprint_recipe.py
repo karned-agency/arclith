@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from arclith_cli.application_blueprint_recipe_models import MigrateBlueprintRecipeArgs
 from arclith_cli.application_blueprints import (
     application_blueprint_digest,
     application_parameters_digest,
@@ -16,9 +17,11 @@ from arclith_cli.blueprint_generation import (
     plan_application_profile_for_new_entity,
 )
 from arclith_cli.core_scaffold import add_entity_cmd
+from arclith_cli.feature_manifest import load_feature_manifest
+from arclith_cli.feature_names import normalize_public_feature_name
 from arclith_cli.project_paths import detect_project_paths
+from arclith_cli.rename import EntityNames
 from arclith_cli.recipe_models import RecipeError
-from arclith_cli.application_blueprint_recipe_models import MigrateBlueprintRecipeArgs
 from arclith_cli.state_machine_entity import render_state_machine_entity
 from arclith_cli.state_machine_migration import plan_state_machine_migration
 from arclith_cli.state_machine_migration_publisher import apply_state_machine_migration
@@ -72,6 +75,36 @@ def validate_application_blueprint_recipe_step(
         )
         return
     raise ValueError(f"Unsupported application blueprint recipe command: {command}")
+
+
+def validate_state_machine_migration_recipe_chain(
+    prepared: list[tuple[str, dict[str, Any]]],
+    *,
+    target_dir: Path,
+) -> None:
+    """Validate every migration source digest before replay performs a write."""
+
+    parameter_digests: dict[str, str] = {}
+    for command, args in prepared:
+        installed = _recorded_state_machine_install(command, args)
+        if installed is not None:
+            feature, digest = installed
+            parameter_digests[feature] = digest
+            continue
+        if command != "migrate-blueprint":
+            continue
+        migration = parse_migrate_blueprint_recipe_args(args)
+        source_digest = parameter_digests.get(migration.feature)
+        if source_digest is None:
+            source_digest = _installed_state_machine_digest(
+                target_dir,
+                migration.feature,
+            )
+        if source_digest != migration.from_parameters_digest:
+            raise RecipeError(
+                "Recipe state-machine migration source digest does not match"
+            )
+        parameter_digests[migration.feature] = migration.parameters_digest
 
 
 def replay_add_entity_step(target_dir: Path, args: dict[str, Any]) -> None:
@@ -155,6 +188,54 @@ def parse_migrate_blueprint_recipe_args(
         raise RecipeError(
             "Invalid state-machine migration recipe arguments: " + str(exc)
         ) from exc
+
+
+def _recorded_state_machine_install(
+    command: str,
+    args: dict[str, Any],
+) -> tuple[str, str] | None:
+    if command in {"new", "add-entity"}:
+        if args.get("profile") != "state-machine":
+            return None
+        raw_entity = args.get("entity")
+        if not isinstance(raw_entity, str):
+            raise RecipeError("State-machine recipe requires an entity name")
+        feature = normalize_public_feature_name(
+            EntityNames.from_input(raw_entity.strip()).snake
+        )
+    elif command == "add-blueprint":
+        if args.get("blueprint") != "state-machine":
+            return None
+        raw_feature = args.get("feature")
+        if not isinstance(raw_feature, str):
+            raise RecipeError("State-machine recipe requires a feature name")
+        feature = normalize_public_feature_name(raw_feature)
+    else:
+        return None
+    digest = args.get("parameters_digest")
+    if not isinstance(digest, str):
+        raise RecipeError("State-machine recipe requires a parameters digest")
+    return feature, digest
+
+
+def _installed_state_machine_digest(target_dir: Path, feature: str) -> str:
+    manifest_path = target_dir / ".arclith" / "features" / f"{feature}.yaml"
+    try:
+        manifest = load_feature_manifest(manifest_path)
+    except (OSError, ValueError) as exc:
+        raise RecipeError(
+            "Recipe state-machine migration source cannot be established before replay: "
+            f"{exc}"
+        ) from exc
+    if (
+        manifest.feature != feature
+        or manifest.blueprint.name != "state-machine"
+        or manifest.digests is None
+    ):
+        raise RecipeError(
+            "Recipe state-machine migration source does not match the installed feature"
+        )
+    return manifest.digests.parameters
 
 
 def required_recipe_blueprint_name(args: dict[str, Any]) -> str:
