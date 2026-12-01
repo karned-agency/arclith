@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal, TypeAlias
 
 from arclith_cli.application_blueprint_files import with_package_initializers
 from arclith_cli.application_blueprints import (
@@ -24,7 +25,10 @@ from arclith_cli.project_paths import detect_project_paths
 from arclith_cli.rename import EntityNames
 from arclith_cli.state_machine_spec import StateMachineSpec
 
-MIGRATION_KIND = "state-machine-additive-transitions-v1"
+StateMachineMigrationKind: TypeAlias = Literal[
+    "state-machine-additive-transitions-v1"
+]
+MIGRATION_KIND: StateMachineMigrationKind = "state-machine-additive-transitions-v1"
 
 
 @dataclass(frozen=True)

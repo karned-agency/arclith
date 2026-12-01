@@ -3,14 +3,30 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from arclith_cli.feature_names import normalize_public_feature_name
-from arclith_cli.state_machine_migration import MIGRATION_KIND
+from arclith_cli.feature_names import NormalizedFeatureName
+from arclith_cli.state_machine_migration import StateMachineMigrationKind
 
 _SHA256_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+def _require_non_blank_string(value: str) -> str:
+    """Reject strings which only contain whitespace."""
+
+    if not value.strip():
+        raise ValueError("must not be blank")
+    return value
+
+
+NonBlankString: TypeAlias = Annotated[
+    str,
+    Field(min_length=1),
+    AfterValidator(_require_non_blank_string),
+]
+Sha256Digest: TypeAlias = Annotated[str, Field(pattern=_SHA256_DIGEST)]
 
 
 class MigrateBlueprintRecipeArgs(BaseModel):
@@ -19,50 +35,12 @@ class MigrateBlueprintRecipeArgs(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     blueprint: Literal["state-machine"]
-    entity: Annotated[str, Field(min_length=1)]
-    feature: Annotated[str, Field(min_length=1)]
-    migration: str
-    from_parameters_digest: str
+    entity: NonBlankString
+    feature: NormalizedFeatureName
+    migration: StateMachineMigrationKind
+    from_parameters_digest: Sha256Digest
     operations: list[str]
     blueprint_version: int
-    template_digest: str
+    template_digest: Sha256Digest
     parameters: dict[str, object]
-    parameters_digest: str
-
-    @field_validator("entity")
-    @classmethod
-    def require_non_blank_entity(cls, value: str) -> str:
-        """Reject entity names which only contain whitespace."""
-
-        if not value.strip():
-            raise ValueError("must not be blank")
-        return value
-
-    @field_validator("feature")
-    @classmethod
-    def normalize_feature(cls, value: str) -> str:
-        """Apply the shared public-feature contract before replay planning."""
-
-        return normalize_public_feature_name(value)
-
-    @field_validator("migration")
-    @classmethod
-    def require_supported_migration(cls, value: str) -> str:
-        """Reject migrations other than the additive state-machine contract."""
-
-        if value != MIGRATION_KIND:
-            raise ValueError("must be the supported state-machine migration kind")
-        return value
-
-    @field_validator(
-        "from_parameters_digest",
-        "template_digest",
-        "parameters_digest",
-    )
-    @classmethod
-    def require_sha256_digest(cls, value: str) -> str:
-        """Accept only complete SHA-256 digests recorded by the CLI."""
-
-        if not _SHA256_DIGEST.fullmatch(value):
-            raise ValueError("must be a sha256 digest")
-        return value
+    parameters_digest: Sha256Digest

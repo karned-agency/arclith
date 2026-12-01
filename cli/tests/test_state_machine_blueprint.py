@@ -116,14 +116,18 @@ def test_migration_recipe_contract_rejects_unknown_and_invalid_digest() -> None:
         validate_application_blueprint_recipe_step(
             "migrate-blueprint", {**args, "unrecognized": True}
         )
-    with pytest.raises(RecipeError, match="must be a sha256 digest"):
+    with pytest.raises(RecipeError, match="string_pattern_mismatch"):
         validate_application_blueprint_recipe_step(
             "migrate-blueprint",
             {**args, "from_parameters_digest": "sha256:incomplete"}
         )
-    with pytest.raises(RecipeError, match="supported state-machine migration kind"):
+    with pytest.raises(RecipeError, match="literal_error"):
         validate_application_blueprint_recipe_step(
             "migrate-blueprint", {**args, "migration": "unsupported"}
+        )
+    with pytest.raises(RecipeError, match="must not be blank"):
+        validate_application_blueprint_recipe_step(
+            "migrate-blueprint", {**args, "entity": "   "}
         )
 
 
