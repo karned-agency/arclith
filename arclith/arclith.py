@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import threading
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from functools import cached_property
@@ -35,10 +34,11 @@ from arclith.infrastructure.langgraph_bootstrap import (
     LANGGRAPH_UNSET as _LANGGRAPH_UNSET,
 )
 from arclith.infrastructure.repository_factory import RepositoryRegistry
-from arclith.infrastructure.vector_store_factory import VectorStoreRegistry
 from arclith.infrastructure.uvicorn_logging import (
-    UvicornLogInterceptHandler as _UvicornLogInterceptHandler,
+    UVICORN_LOG_CONFIG as _UVICORN_LOG_CONFIG,
+    setup_uvicorn_logging,
 )
+from arclith.infrastructure.vector_store_factory import VectorStoreRegistry
 
 if TYPE_CHECKING:
     import fastmcp as _fastmcp
@@ -52,16 +52,6 @@ if TYPE_CHECKING:
 
 T = TypeVar("T", bound=Entity)
 R = TypeVar("R", bound=Repository[Any])
-_UVICORN_LOG_CONFIG: dict[str, Any] = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    "handlers": {},
-    "loggers": {
-        "uvicorn": {"handlers": [], "propagate": False},
-        "uvicorn.access": {"handlers": [], "propagate": False},
-        "uvicorn.error": {"handlers": [], "propagate": False},
-    },
-}
 
 
 class Arclith:
@@ -554,12 +544,7 @@ class Arclith:
         )
 
     def _setup_uvicorn_logging(self) -> None:
-        handler = _UvicornLogInterceptHandler(
+        setup_uvicorn_logging(
             self.logger,
             self._observability_runtime.correlation,
         )
-        for name in ("uvicorn", "uvicorn.access", "uvicorn.error", "watchfiles"):
-            log = logging.getLogger(name)
-            log.setLevel(logging.DEBUG)
-            log.handlers = [handler]
-            log.propagate = False
