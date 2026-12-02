@@ -19,7 +19,9 @@ from typer.testing import CliRunner
 from arclith_cli import atomic_writes, blueprint_generation, core_scaffold
 from arclith_cli.atomic_writes import FilePublication
 from arclith_cli.application_blueprint_recipe import (
+    parse_migrate_blueprint_recipe_args,
     replay_add_entity_step,
+    validate_application_blueprint_recipe_step,
     validate_application_recipe_metadata,
 )
 from arclith_cli.application_blueprint_cli import application_profile_recipe_metadata
@@ -38,6 +40,7 @@ from arclith_cli.core_scaffold import add_entity_cmd
 from arclith_cli.feature_manifest import (
     FeatureManifest,
     load_feature_manifest,
+    render_feature_manifest,
     save_feature_manifest,
 )
 from arclith_cli.init_project import init_project_cmd
@@ -45,6 +48,14 @@ from arclith_cli.main import app
 from arclith_cli.recipe import load_recipe, replay_recipe
 from arclith_cli.recipe_models import RecipeError, save_recipe
 from arclith_cli.state_machine_contract import statement_binds_name
+from arclith_cli.state_machine_migration import (
+    MIGRATION_KIND,
+    plan_state_machine_migration,
+)
+from arclith_cli.state_machine_migration_publisher import (
+    apply_state_machine_migration,
+    rollback_state_machine_migration,
+)
 from arclith_cli.state_machine_spec import StateMachineSpec, load_state_machine_spec
 
 
@@ -80,6 +91,51 @@ def _parameterized_recipe_args() -> dict[str, object]:
         "template_digest": application_blueprint_digest(blueprint),
         "parameters_digest": application_parameters_digest(blueprint, parameters),
     }
+
+
+def test_migration_recipe_contract_rejects_unknown_and_invalid_digest() -> None:
+    blueprint = get_application_blueprint("state-machine")
+    parameters = StateMachineSpec.from_dict(_spec_document()).to_parameters()
+    args: dict[str, object] = {
+        "blueprint": "state-machine",
+        "entity": "Invoice",
+        "feature": "invoice_lifecycle",
+        "migration": MIGRATION_KIND,
+        "from_parameters_digest": application_parameters_digest(blueprint, parameters),
+        "operations": list(StateMachineSpec.from_parameters(parameters).operations),
+        "blueprint_version": blueprint.version,
+        "template_digest": application_blueprint_digest(blueprint),
+        "parameters": parameters,
+        "parameters_digest": application_parameters_digest(blueprint, parameters),
+    }
+
+    parsed = parse_migrate_blueprint_recipe_args(args)
+
+    assert parsed.model_dump(mode="python") == args
+    assert parse_migrate_blueprint_recipe_args(
+        {**args, "feature": "invoice-lifecycle"}
+    ).feature == "invoice_lifecycle"
+    assert parse_migrate_blueprint_recipe_args(
+        {**args, "entity": "  Invoice  "}
+    ).entity == "Invoice"
+    validate_application_blueprint_recipe_step("migrate-blueprint", args)
+    with pytest.raises(RecipeError, match="extra_forbidden"):
+        validate_application_blueprint_recipe_step(
+            "migrate-blueprint", {**args, "unrecognized": True}
+        )
+    with pytest.raises(RecipeError, match="string_pattern_mismatch"):
+        validate_application_blueprint_recipe_step(
+            "migrate-blueprint",
+            {**args, "from_parameters_digest": "sha256:incomplete"}
+        )
+    with pytest.raises(RecipeError, match="literal_error"):
+        validate_application_blueprint_recipe_step(
+            "migrate-blueprint", {**args, "migration": "unsupported"}
+        )
+    with pytest.raises(RecipeError, match="string_too_short"):
+        validate_application_blueprint_recipe_step(
+            "migrate-blueprint", {**args, "entity": "   "}
+        )
 
 
 def _project(tmp_path: Path, name: str = "invoice-service") -> Path:
@@ -134,6 +190,41 @@ def _stateful_entity(project: Path) -> Path:
         encoding="utf-8",
     )
     return entity
+
+
+def _migration_project(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[Path, dict[str, object]]:
+    project = _project(tmp_path)
+    _stateful_entity(project)
+    original_spec = _write_spec(project)
+    installed = _invoke(
+        monkeypatch,
+        project,
+        [
+            "add-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(original_spec),
+        ],
+    )
+    assert installed.exit_code == 0, installed.output
+    changed = {
+        **_parameters(),
+        "transitions": [
+            *_parameters()["transitions"],  # type: ignore[misc]
+            {"name": "reopen", "from": ["rejected"], "to": "draft"},
+        ],
+    }
+    return (
+        project,
+        StateMachineSpec.from_dict(_spec_document(changed)).to_parameters(),
+    )
 
 
 def _local_state_enum(extra_body: str = "") -> str:
@@ -2473,6 +2564,635 @@ def test_spec_drift_is_rejected_and_developer_files_are_preserved(
     assert not (
         project / "src/invoice_service/application/use_cases/reopen_invoice.py"
     ).exists()
+
+
+def test_additive_migration_updates_canonical_shared_files_and_preserves_operations(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project(tmp_path)
+    _stateful_entity(project)
+    original_spec = _write_spec(project)
+    installed = _invoke(
+        monkeypatch,
+        project,
+        [
+            "add-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(original_spec),
+        ],
+    )
+    assert installed.exit_code == 0, installed.output
+    original_manifest = load_feature_manifest(
+        project / ".arclith/features/invoice_lifecycle.yaml"
+    )
+    submit_use_case = (
+        project / "src/invoice_service/application/use_cases/submit_invoice.py"
+    )
+    submit_use_case.write_text(
+        submit_use_case.read_text(encoding="utf-8") + "\n# project-owned rule\n",
+        encoding="utf-8",
+    )
+    changed = {
+        **_parameters(),
+        "transitions": [
+            *_parameters()["transitions"],  # type: ignore[misc]
+            {"name": "reopen", "from": ["rejected"], "to": "draft"},
+        ],
+    }
+    changed_spec = _write_spec(project, changed, filename="changed.yaml")
+    before_dry_run = {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+
+    dry_run = _invoke(
+        monkeypatch,
+        project,
+        [
+            "migrate-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(changed_spec),
+            "--dry-run",
+        ],
+    )
+
+    assert dry_run.exit_code == 0, dry_run.output
+    assert "create" in dry_run.output
+    assert "update" in dry_run.output
+    assert {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    } == before_dry_run
+
+    migrated = _invoke(
+        monkeypatch,
+        project,
+        [
+            "migrate-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(changed_spec),
+        ],
+    )
+
+    assert migrated.exit_code == 0, migrated.output
+    package = project / "src/invoice_service"
+    assert (package / "application/use_cases/reopen_invoice.py").is_file()
+    assert (package / "domain/ports/inbound/reopen_invoice.py").is_file()
+    assert "def reopen(" in (
+        package / "domain/services/invoice_lifecycle.py"
+    ).read_text(encoding="utf-8")
+    assert submit_use_case.read_text(encoding="utf-8").endswith("# project-owned rule\n")
+    manifest = load_feature_manifest(project / ".arclith/features/invoice_lifecycle.yaml")
+    assert manifest.operations == ("approve", "reject", "reopen", "submit")
+    assert manifest.digests is not None
+    assert original_manifest.digests is not None
+    recipe = load_recipe(project / "arclith.recipe.yaml")
+    migration = recipe.steps[-1]
+    assert migration.command == "migrate-blueprint"
+    assert migration.args["from_parameters_digest"] == original_manifest.digests.parameters
+    assert migration.args["parameters_digest"] == manifest.digests.parameters
+
+
+def test_additive_migration_refuses_to_replace_a_customized_shared_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project(tmp_path)
+    _stateful_entity(project)
+    original_spec = _write_spec(project)
+    installed = _invoke(
+        monkeypatch,
+        project,
+        [
+            "add-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(original_spec),
+        ],
+    )
+    assert installed.exit_code == 0, installed.output
+    service = project / "src/invoice_service/domain/services/invoice_lifecycle.py"
+    service.write_text(
+        service.read_text(encoding="utf-8") + "\n# project-owned guard\n",
+        encoding="utf-8",
+    )
+    changed = {
+        **_parameters(),
+        "transitions": [
+            *_parameters()["transitions"],  # type: ignore[misc]
+            {"name": "reopen", "from": ["rejected"], "to": "draft"},
+        ],
+    }
+    changed_spec = _write_spec(project, changed, filename="changed.yaml")
+    before = {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+
+    result = _invoke(
+        monkeypatch,
+        project,
+        [
+            "migrate-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(changed_spec),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "developer-owned" in result.output
+    assert {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    } == before
+
+
+@pytest.mark.parametrize("ancestor_kind", ["generated", "manifest"])
+def test_additive_migration_rejects_symlinked_ancestors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ancestor_kind: str,
+) -> None:
+    project, parameters = _migration_project(tmp_path, monkeypatch)
+    ancestor = (
+        project / "src/invoice_service/application/use_cases"
+        if ancestor_kind == "generated"
+        else project / ".arclith/features"
+    )
+    original = ancestor.with_name(f"{ancestor.name}-original")
+    outside = tmp_path / f"outside-{ancestor_kind}"
+    outside.mkdir()
+    ancestor.rename(original)
+    ancestor.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="without symlinks"):
+        plan_state_machine_migration(
+            project,
+            entity_name="Invoice",
+            feature_name="invoice_lifecycle",
+            parameters=parameters,
+        )
+
+    assert not list(outside.iterdir())
+
+
+def test_additive_migration_rejects_a_manifest_entity_module_mismatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project, parameters = _migration_project(tmp_path, monkeypatch)
+    manifest_path = project / ".arclith/features/invoice_lifecycle.yaml"
+    manifest = load_feature_manifest(manifest_path)
+    assert manifest.entity is not None
+    manifest_path.write_text(
+        render_feature_manifest(
+            replace(
+                manifest,
+                entity=replace(
+                    manifest.entity,
+                    module="invoice_service.domain.models.other_invoice",
+                ),
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="entity module"):
+        plan_state_machine_migration(
+            project,
+            entity_name="Invoice",
+            feature_name="invoice_lifecycle",
+            parameters=parameters,
+        )
+
+
+def test_additive_migration_rejects_a_missing_preserved_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project, parameters = _migration_project(tmp_path, monkeypatch)
+    store = (
+        project
+        / "src/invoice_service/domain/ports/outbound/invoice_lifecycle.py"
+    )
+    store.unlink()
+
+    with pytest.raises(ValueError, match="preserved generated files"):
+        plan_state_machine_migration(
+            project,
+            entity_name="Invoice",
+            feature_name="invoice_lifecycle",
+            parameters=parameters,
+        )
+
+
+def test_atomic_replacement_preserves_a_target_created_after_detach(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = tmp_path / "generated.py"
+    target.write_text("expected content", encoding="utf-8")
+    original_link = os.link
+    raced = False
+
+    def create_target_before_publish(
+        source: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        destination: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        *,
+        src_dir_fd: int | None = None,
+        dst_dir_fd: int | None = None,
+        follow_symlinks: bool = True,
+    ) -> None:
+        nonlocal raced
+        if Path(destination) == target and not raced:
+            raced = True
+            target.write_text("concurrent content", encoding="utf-8")
+        original_link(
+            source,
+            destination,
+            src_dir_fd=src_dir_fd,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=follow_symlinks,
+        )
+
+    monkeypatch.setattr(os, "link", create_target_before_publish)
+
+    with pytest.raises(FileExistsError):
+        atomic_writes.replace_text_file_if_unchanged(
+            target,
+            expected=b"expected content",
+            content="replacement content",
+        )
+
+    assert raced
+    assert target.read_text(encoding="utf-8") == "concurrent content"
+    quarantines = list(tmp_path.glob(".generated.py.*.replace/displaced"))
+    assert len(quarantines) == 1
+    assert quarantines[0].read_text(encoding="utf-8") == "expected content"
+
+
+def test_migration_rollback_preserves_a_concurrently_saved_creation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project, parameters = _migration_project(tmp_path, monkeypatch)
+    plan = plan_state_machine_migration(
+        project,
+        entity_name="Invoice",
+        feature_name="invoice_lifecycle",
+        parameters=parameters,
+    )
+    publication = apply_state_machine_migration(plan)
+    raced_target = (
+        project / "src/invoice_service/application/use_cases/reopen_invoice.py"
+    )
+    original_rename = Path.rename
+    raced = False
+
+    def save_before_detach(path: Path, target_path: Path) -> Path:
+        nonlocal raced
+        if path == raced_target and not raced:
+            raced = True
+            path.unlink()
+            path.write_text("# concurrent content\n", encoding="utf-8")
+        return original_rename(path, target_path)
+
+    monkeypatch.setattr(Path, "rename", save_before_detach)
+
+    with pytest.raises(OSError, match="could not be rolled back safely"):
+        rollback_state_machine_migration(publication)
+
+    assert raced
+    assert raced_target.read_text(encoding="utf-8") == "# concurrent content\n"
+    assert not list(raced_target.parent.glob(".reopen_invoice.py.*.rollback"))
+
+
+def test_additive_migration_rejects_changed_existing_transition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project(tmp_path)
+    _stateful_entity(project)
+    original_spec = _write_spec(project)
+    installed = _invoke(
+        monkeypatch,
+        project,
+        [
+            "add-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(original_spec),
+        ],
+    )
+    assert installed.exit_code == 0, installed.output
+    changed = {
+        **_parameters(),
+        "transitions": [
+            {"name": "submit", "from": ["draft"], "to": "submitted"},
+            {"name": "approve", "from": ["submitted"], "to": "approved"},
+            {"name": "reject", "from": ["draft", "submitted"], "to": "rejected"},
+            {"name": "reopen", "from": ["rejected"], "to": "draft"},
+        ],
+    }
+    changed_spec = _write_spec(project, changed, filename="changed.yaml")
+    before = {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+
+    result = _invoke(
+        monkeypatch,
+        project,
+        [
+            "migrate-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(changed_spec),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert (
+        "cannot remove or alter an existing transition: reject"
+        in " ".join(result.output.split())
+    )
+    assert {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    } == before
+
+
+def test_additive_migration_compensates_if_a_file_changes_after_planning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project(tmp_path)
+    _stateful_entity(project)
+    original_spec = _write_spec(project)
+    installed = _invoke(
+        monkeypatch,
+        project,
+        [
+            "add-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(original_spec),
+        ],
+    )
+    assert installed.exit_code == 0, installed.output
+    changed = {
+        **_parameters(),
+        "transitions": [
+            *_parameters()["transitions"],  # type: ignore[misc]
+            {"name": "reopen", "from": ["rejected"], "to": "draft"},
+        ],
+    }
+    plan = plan_state_machine_migration(
+        project,
+        entity_name="Invoice",
+        feature_name="invoice_lifecycle",
+        parameters=StateMachineSpec.from_dict(
+            _spec_document(changed)
+        ).to_parameters(),
+    )
+    service = project / "src/invoice_service/domain/services/invoice_lifecycle.py"
+    service.write_text(
+        service.read_text(encoding="utf-8") + "\n# changed after planning\n",
+        encoding="utf-8",
+    )
+    before = {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+
+    with pytest.raises(ValueError, match="changed after migration planning"):
+        apply_state_machine_migration(plan)
+
+    assert not (
+        project / "src/invoice_service/application/use_cases/reopen_invoice.py"
+    ).exists()
+    assert {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    } == before
+
+
+def test_additive_migration_rolls_back_when_recipe_recording_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = _project(tmp_path)
+    _stateful_entity(project)
+    original_spec = _write_spec(project)
+    installed = _invoke(
+        monkeypatch,
+        project,
+        [
+            "add-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(original_spec),
+        ],
+    )
+    assert installed.exit_code == 0, installed.output
+    changed = {
+        **_parameters(),
+        "transitions": [
+            *_parameters()["transitions"],  # type: ignore[misc]
+            {"name": "reopen", "from": ["rejected"], "to": "draft"},
+        ],
+    }
+    changed_spec = _write_spec(project, changed, filename="changed.yaml")
+    before = {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+
+    def fail_recipe_recording(*args: object, **kwargs: object) -> None:
+        raise OSError("injected recipe write failure")
+
+    monkeypatch.setattr(
+        "arclith_cli.recipe.save_recipe",
+        fail_recipe_recording,
+    )
+    result = _invoke(
+        monkeypatch,
+        project,
+        [
+            "migrate-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice_lifecycle",
+            "--spec",
+            str(changed_spec),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert "Migration annulée" in result.output
+    assert not (
+        project / "src/invoice_service/application/use_cases/reopen_invoice.py"
+    ).exists()
+    assert {
+        path.relative_to(project): path.read_bytes()
+        for path in project.rglob("*")
+        if path.is_file()
+    } == before
+    recipe = load_recipe(project / "arclith.recipe.yaml")
+    assert all(step.command != "migrate-blueprint" for step in recipe.steps)
+
+
+def test_additive_migration_recipe_replays_from_an_initial_state_machine(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    initialized = runner.invoke(
+        app,
+        ["init", "invoice-service", "--dir", str(tmp_path)],
+    )
+    assert initialized.exit_code == 0, initialized.output
+    project = tmp_path / "invoice-service"
+    original_spec = _write_spec(project)
+    created = _invoke(
+        monkeypatch,
+        project,
+        [
+            "add-entity",
+            "Invoice",
+            "--profile",
+            "state-machine",
+            "--spec",
+            str(original_spec),
+        ],
+    )
+    assert created.exit_code == 0, created.output
+    changed = {
+        **_parameters(),
+        "transitions": [
+            *_parameters()["transitions"],  # type: ignore[misc]
+            {"name": "reopen", "from": ["rejected"], "to": "draft"},
+        ],
+    }
+    changed_spec = _write_spec(project, changed, filename="changed.yaml")
+    migrated = _invoke(
+        monkeypatch,
+        project,
+        [
+            "migrate-blueprint",
+            "state-machine",
+            "--entity",
+            "Invoice",
+            "--feature",
+            "invoice",
+            "--spec",
+            str(changed_spec),
+        ],
+    )
+    assert migrated.exit_code == 0, migrated.output
+    recipe = load_recipe(project / "arclith.recipe.yaml")
+    replay_target = tmp_path / "replayed-service"
+
+    executed = replay_recipe(recipe, recipe.steps, target_dir=replay_target, strict=True)
+
+    assert executed == tuple(step.id for step in recipe.steps)
+    replayed = load_feature_manifest(replay_target / ".arclith/features/invoice.yaml")
+    assert replayed.operations == ("approve", "reject", "reopen", "submit")
+    assert (
+        replay_target
+        / "src/invoice_service/application/use_cases/reopen_invoice.py"
+    ).is_file()
+
+    invalid_migration = replace(
+        recipe.steps[-1],
+        args={**recipe.steps[-1].args, "feature": "_invalid"},
+    )
+    invalid_recipe = replace(recipe, steps=(*recipe.steps[:-1], invalid_migration))
+    invalid_target = tmp_path / "invalid-feature-replay"
+
+    with pytest.raises(RecipeError, match="Invalid public feature name"):
+        replay_recipe(
+            invalid_recipe,
+            invalid_recipe.steps,
+            target_dir=invalid_target,
+            strict=True,
+        )
+
+    assert not invalid_target.exists()
+
+    invalid_source = replace(
+        recipe.steps[-1],
+        args={
+            **recipe.steps[-1].args,
+            "from_parameters_digest": "sha256:" + "0" * 64,
+        },
+    )
+    invalid_source_recipe = replace(
+        recipe,
+        steps=(*recipe.steps[:-1], invalid_source),
+    )
+    invalid_source_target = tmp_path / "invalid-source-replay"
+
+    with pytest.raises(RecipeError, match="source digest does not match"):
+        replay_recipe(
+            invalid_source_recipe,
+            invalid_source_recipe.steps,
+            target_dir=invalid_source_target,
+            strict=True,
+        )
+
+    assert not invalid_source_target.exists()
 
 
 def test_profile_collision_is_atomic_and_recipe_replay_needs_no_spec_file(
