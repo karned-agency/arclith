@@ -115,6 +115,9 @@ def test_migration_recipe_contract_rejects_unknown_and_invalid_digest() -> None:
     assert parse_migrate_blueprint_recipe_args(
         {**args, "feature": "invoice-lifecycle"}
     ).feature == "invoice_lifecycle"
+    assert parse_migrate_blueprint_recipe_args(
+        {**args, "entity": "  Invoice  "}
+    ).entity == "Invoice"
     validate_application_blueprint_recipe_step("migrate-blueprint", args)
     with pytest.raises(RecipeError, match="extra_forbidden"):
         validate_application_blueprint_recipe_step(
@@ -129,7 +132,7 @@ def test_migration_recipe_contract_rejects_unknown_and_invalid_digest() -> None:
         validate_application_blueprint_recipe_step(
             "migrate-blueprint", {**args, "migration": "unsupported"}
         )
-    with pytest.raises(RecipeError, match="must not be blank"):
+    with pytest.raises(RecipeError, match="string_too_short"):
         validate_application_blueprint_recipe_step(
             "migrate-blueprint", {**args, "entity": "   "}
         )

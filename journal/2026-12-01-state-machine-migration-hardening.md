@@ -31,6 +31,14 @@ d'exécuter la migration, après de possibles étapes de création.
 - une compensation incertaine échoue explicitement en indiquant les chemins à
   inspecter, sans supprimer une sauvegarde concurrente.
 
+## Suivi De Revue
+
+- le nom d'entité enregistré est désormais validé et normalisé avec
+  `StringConstraints(strip_whitespace=True, min_length=1)` de Pydantic ;
+- le validateur local équivalent a été supprimé, sans introduire de module
+  générique `types.py` ou `constants.py` pour des contrats utilisés uniquement
+  par leur modèle de recette.
+
 ## Validation Prévue
 
 - tests ciblés des races de remplacement et de rollback ;

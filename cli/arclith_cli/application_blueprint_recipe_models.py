@@ -2,31 +2,21 @@
 
 from __future__ import annotations
 
-import re
 from typing import Annotated, Literal, TypeAlias
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from arclith_cli.feature_names import NormalizedFeatureName
 from arclith_cli.state_machine_migration import StateMachineMigrationKind
 
-_SHA256_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-
-
-def _require_non_blank_string(value: str) -> str:
-    """Reject strings which only contain whitespace."""
-
-    if not value.strip():
-        raise ValueError("must not be blank")
-    return value
+_SHA256_DIGEST_PATTERN = r"^sha256:[0-9a-f]{64}$"
 
 
 NonBlankString: TypeAlias = Annotated[
     str,
-    Field(min_length=1),
-    AfterValidator(_require_non_blank_string),
+    StringConstraints(strip_whitespace=True, min_length=1),
 ]
-Sha256Digest: TypeAlias = Annotated[str, Field(pattern=_SHA256_DIGEST)]
+Sha256Digest: TypeAlias = Annotated[str, Field(pattern=_SHA256_DIGEST_PATTERN)]
 
 
 class MigrateBlueprintRecipeArgs(BaseModel):
