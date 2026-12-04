@@ -59,6 +59,7 @@ def _normalize_adapter_params(
 ) -> dict[str, Any]:
     normalizers = {
         ("http", "cache-control"): _normalize_cache_control_params,
+        ("http-client", "httpx"): _normalize_http_client_params,
         ("command-bus", "rabbitmq"): _normalize_rabbitmq_command_bus_params,
         ("runtime", "docker-image"): _normalize_docker_image_params,
         ("agent-persistence", "langgraph"): _normalize_agent_persistence_params,
@@ -67,6 +68,35 @@ def _normalize_adapter_params(
     }
     normalize = normalizers.get((adapter.capability, adapter.name))
     return normalize(params) if normalize is not None else params
+
+
+def _normalize_http_client_params(params: dict[str, Any]) -> dict[str, Any]:
+    """Use the core Pydantic model as the single validation source of truth."""
+    from pydantic import ValidationError
+
+    from arclith.infrastructure.settings.http_client import HttpClientsSettings
+
+    client_name = str(params["client_name"]).strip()
+    try:
+        configured = HttpClientsSettings.model_validate(
+            {
+                "adapter": "httpx",
+                "clients": {
+                    client_name: {
+                        "base_url": params["base_url"],
+                        "timeout_seconds": params["timeout_seconds"],
+                        "max_response_bytes": params["max_response_bytes"],
+                        "follow_redirects": params["follow_redirects"],
+                    }
+                },
+            }
+        )
+    except ValidationError as exc:
+        console.print(f"[red]✗[/red] Configuration http-client invalide: {exc}")
+        raise typer.Exit(1) from None
+
+    settings = configured.clients[client_name]
+    return {"client_name": client_name, **settings.model_dump()}
 
 
 def _normalize_langsmith_params(params: dict[str, Any]) -> dict[str, Any]:

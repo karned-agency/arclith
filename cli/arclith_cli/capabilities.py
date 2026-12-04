@@ -27,6 +27,7 @@ from arclith_cli.catalogs.core import (
     LOGGER_CAPABILITY,
     SECRETS_CAPABILITY,
 )
+from arclith_cli.catalogs.http_client import HTTP_CLIENT_CAPABILITY
 from arclith_cli.catalogs.observability import OBSERVABILITY_CAPABILITY
 from arclith_cli.catalogs.persistence import (
     REPOSITORY_CAPABILITY,
@@ -63,6 +64,7 @@ __all__ = [
     "EMBEDDING_CAPABILITY",
     "FileTemplateSpec",
     "HTTP_CAPABILITY",
+    "HTTP_CLIENT_CAPABILITY",
     "LICENSE_CAPABILITY",
     "LLM_CAPABILITY",
     "LOGGER_CAPABILITY",
@@ -96,6 +98,7 @@ CAPABILITY_CATALOG = (
     MCP_CAPABILITY,
     PROBE_CAPABILITY,
     HTTP_CAPABILITY,
+    HTTP_CLIENT_CAPABILITY,
     COMMAND_BUS_CAPABILITY,
     CHANNEL_CAPABILITY,
     RUNTIME_CAPABILITY,

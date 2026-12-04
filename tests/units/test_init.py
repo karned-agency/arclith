@@ -52,6 +52,15 @@ def test_public_embedding_exports():
     assert arclith.DeterministicEmbeddingAdapter is not None
 
 
+def test_public_http_client_exports():
+    registry = arclith.default_http_client_registry()
+
+    assert isinstance(registry, arclith.HttpClientRegistry)
+    assert arclith.build_http_client is not None
+    assert arclith.HttpClientPort is not None
+    assert arclith.HttpRequest is not None
+
+
 def test_public_vector_store_exports():
     registry = arclith.default_vector_store_registry()
 
@@ -112,6 +121,37 @@ sys.meta_path.insert(0, BlockEmbeddingExtra())
 import arclith
 
 arclith.default_embedding_registry()
+print(arclith.__name__)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "arclith"
+
+
+def test_import_arclith_does_not_require_http_client_extra():
+    script = """
+import importlib.abc
+import sys
+
+
+class BlockHttpClientExtra(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path, target=None):
+        if fullname == "httpx" or fullname.startswith("httpx."):
+            raise ModuleNotFoundError(fullname)
+        return None
+
+
+sys.meta_path.insert(0, BlockHttpClientExtra())
+
+import arclith
+
+arclith.default_http_client_registry()
 print(arclith.__name__)
 """
     result = subprocess.run(

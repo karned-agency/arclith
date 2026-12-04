@@ -126,6 +126,16 @@ from arclith.domain.ports.outbound.file_storage import (
     StoredObjectStream,
     normalize_storage_key,
 )
+from arclith.domain.ports.outbound.http_client import (
+    HttpClientError,
+    HttpClientInvalidRequest,
+    HttpClientPort,
+    HttpClientResponseTooLarge,
+    HttpClientTimeout,
+    HttpClientUnavailable,
+    HttpRequest,
+    HttpResponse,
+)
 from arclith.domain.ports.outbound.logger import Logger, LogLevel
 from arclith.domain.ports.outbound.observability import (
     ContextPropagatorPort,
@@ -186,6 +196,11 @@ from arclith.infrastructure.file_storage_factory import (
     FileStorageRegistry,
     build_file_storage,
     default_file_storage_registry,
+)
+from arclith.infrastructure.http_client_factory import (
+    HttpClientRegistry,
+    build_http_client,
+    default_http_client_registry,
 )
 from arclith.infrastructure.langgraph_persistence_factory import (
     LangGraphPersistenceRegistry,
@@ -326,6 +341,14 @@ __all__ = [
     "FileStorageUnavailable",
     "FileStoragePermissionDenied",
     "normalize_storage_key",
+    "HttpClientPort",
+    "HttpRequest",
+    "HttpResponse",
+    "HttpClientError",
+    "HttpClientInvalidRequest",
+    "HttpClientTimeout",
+    "HttpClientUnavailable",
+    "HttpClientResponseTooLarge",
     "FilesystemFileStorage",
     "FilesystemStorageConfig",
     "S3FileStorage",
@@ -374,6 +397,9 @@ __all__ = [
     "FileStorageRegistry",
     "build_file_storage",
     "default_file_storage_registry",
+    "HttpClientRegistry",
+    "build_http_client",
+    "default_http_client_registry",
     "LangGraphPersistenceRegistry",
     "build_langgraph_persistence",
     "default_langgraph_persistence_registry",
