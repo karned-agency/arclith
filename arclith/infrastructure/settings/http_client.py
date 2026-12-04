@@ -29,6 +29,23 @@ HttpClientAdapter = Annotated[
 _HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
+def _is_safe_base_url(value: str) -> bool:
+    parsed = urlsplit(value)
+    return not any(
+        (
+            any(character.isspace() for character in value),
+            '"' in value,
+            "\\" in value,
+            parsed.scheme not in {"http", "https"},
+            not parsed.hostname,
+            parsed.username is not None,
+            parsed.password is not None,
+            parsed.query,
+            parsed.fragment,
+        )
+    )
+
+
 class HttpClientSettings(SettingsModel):
     """One named remote endpoint, shared by a project-specific adapter."""
 
@@ -42,18 +59,7 @@ class HttpClientSettings(SettingsModel):
     @classmethod
     def validate_base_url(cls, value: str) -> str:
         normalized = value.strip().rstrip("/")
-        parsed = urlsplit(normalized)
-        if (
-            any(character.isspace() for character in normalized)
-            or '"' in normalized
-            or "\\" in normalized
-            or parsed.scheme not in {"http", "https"}
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.query
-            or parsed.fragment
-        ):
+        if not _is_safe_base_url(normalized):
             raise ValueError(
                 "http-client base_url must be a credential-free HTTP URL without query or fragment"
             )

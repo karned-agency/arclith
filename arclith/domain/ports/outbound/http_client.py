@@ -10,6 +10,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 _HTTP_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
+def _is_relative_http_path(value: str) -> bool:
+    parsed = urlsplit(value)
+    return not any(
+        (
+            parsed.scheme,
+            parsed.netloc,
+            parsed.query,
+            parsed.fragment,
+            value.startswith("//"),
+            "\\" in value,
+        )
+    )
+
+
 class HttpClientError(Exception):
     """Base error raised by the technical outbound HTTP client."""
 
@@ -61,25 +75,13 @@ class HttpRequest(_HttpModel):
     @classmethod
     def normalize_relative_path(cls, value: str) -> str:
         normalized = value.strip()
-        parsed = urlsplit(normalized)
-        if (
-            parsed.scheme
-            or parsed.netloc
-            or parsed.query
-            or parsed.fragment
-            or normalized.startswith("//")
-        ):
+        if not _is_relative_http_path(normalized):
             raise ValueError(
                 "HTTP request path must be relative to the configured client"
             )
 
-        relative = parsed.path.lstrip("/")
-        normalized_target = urlsplit(relative)
-        if (
-            normalized_target.scheme
-            or normalized_target.netloc
-            or "\\" in relative
-        ):
+        relative = urlsplit(normalized).path.lstrip("/")
+        if not _is_relative_http_path(relative):
             raise ValueError(
                 "HTTP request path must be relative to the configured client"
             )
