@@ -34,7 +34,6 @@ clients:
     base_url: "{base_url}"
     timeout_seconds: {timeout_seconds}
     max_response_bytes: {max_response_bytes}
-    follow_redirects: {follow_redirects}
 """,
                 ),
             ),
@@ -62,12 +61,6 @@ clients:
                     kind="string",
                     prompt="Taille maximale de réponse HTTP en octets",
                     default="10485760",
-                ),
-                ParameterSpec(
-                    name="follow_redirects",
-                    kind="boolean",
-                    prompt="Suivre les redirections HTTP",
-                    default=False,
                 ),
             ),
             dependency_extra="http-client",

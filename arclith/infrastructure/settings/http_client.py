@@ -60,12 +60,11 @@ HttpClientBaseUrl: TypeAlias = Annotated[
 
 
 class HttpClientSettings(SettingsModel):
-    """One named remote endpoint, shared by a project-specific adapter."""
+    """One named remote endpoint for bounded, non-redirecting calls."""
 
     base_url: HttpClientBaseUrl
     timeout_seconds: PositiveFloat = 30.0
     max_response_bytes: PositiveInt = 10 * 1024 * 1024
-    follow_redirects: bool = False
     headers: HttpHeaders = Field(default_factory=dict)
 
 

@@ -123,7 +123,7 @@ async def test_httpx_client_rejects_streamed_response_larger_than_limit() -> Non
         await client.aclose()
 
 
-class _UnreadCompressedResponse(httpx.AsyncByteStream):
+class _UnreadResponse(httpx.AsyncByteStream):
     def __init__(self, content: bytes) -> None:
         self.content = content
         self.was_read = False
@@ -135,7 +135,7 @@ class _UnreadCompressedResponse(httpx.AsyncByteStream):
 
 async def test_httpx_client_rejects_compressed_response_before_decompression() -> None:
     compressed_content = compress(b"a" * 8 * 1024 * 1024)
-    stream = _UnreadCompressedResponse(compressed_content)
+    stream = _UnreadResponse(compressed_content)
 
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["accept-encoding"] == "identity"
@@ -171,6 +171,39 @@ async def test_httpx_client_rejects_compressed_response_before_decompression() -
         await client.aclose()
 
     assert stream.was_read is False
+
+
+@pytest.mark.parametrize("content_encoding", [None, "gzip"])
+async def test_httpx_client_rejects_oversized_or_encoded_redirect_before_reading(
+    content_encoding: str | None,
+) -> None:
+    identity_content = b"a" * 8 * 1024 * 1024
+    content = compress(identity_content) if content_encoding else identity_content
+    stream = _UnreadResponse(content)
+    headers = {"content-length": str(len(content)), "location": "/done"}
+    expected_error: type[Exception] = HttpClientResponseTooLarge
+    if content_encoding:
+        headers["content-encoding"] = content_encoding
+        expected_error = HttpClientUnsupportedContentEncoding
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(302, headers=headers, stream=stream)
+
+    client = HttpxClient(
+        "documents",
+        _settings(max_response_bytes=65536),
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        with pytest.raises(expected_error):
+            await client.request(HttpRequest(method="GET", path="documents"))
+    finally:
+        await client.aclose()
+
+    assert stream.was_read is False
+    assert calls == ["https://remote.example/v1/documents"]
 
 
 async def test_httpx_client_does_not_follow_redirects_by_default() -> None:

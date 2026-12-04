@@ -18,7 +18,6 @@ def test_load_config_dir_loads_named_http_clients(tmp_path: Path) -> None:
         "    base_url: https://media.example/v1\n"
         "    timeout_seconds: 12.5\n"
         "    max_response_bytes: 4096\n"
-        "    follow_redirects: false\n"
         "    headers:\n"
         "      Accept: application/json\n",
         encoding="utf-8",
@@ -70,6 +69,14 @@ def test_http_client_settings_normalizes_http_header_names() -> None:
     )
 
     assert settings.headers == {"Accept": "application/json"}
+
+
+def test_http_client_settings_rejects_automatic_redirects() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        HttpClientSettings(
+            base_url="https://media.example/v1",
+            follow_redirects=True,
+        )
 
 
 def test_app_config_keeps_http_client_optional() -> None:

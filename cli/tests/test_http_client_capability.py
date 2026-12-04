@@ -32,14 +32,12 @@ def _http_client_params(
     base_url: str,
     timeout_seconds: str = "30",
     max_response_bytes: str = "1024",
-    follow_redirects: str = "false",
 ) -> dict[str, str]:
     return {
         "client_name": client_name,
         "base_url": base_url,
         "timeout_seconds": timeout_seconds,
         "max_response_bytes": max_response_bytes,
-        "follow_redirects": follow_redirects,
     }
 
 
@@ -81,7 +79,6 @@ def test_http_client_capability_catalog_is_exposed() -> None:
         "base_url",
         "timeout_seconds",
         "max_response_bytes",
-        "follow_redirects",
     ]
 
 
@@ -111,7 +108,6 @@ def test_add_http_client_scaffolds_multiple_named_clients_and_recipe(
         base_url="https://billing.example/api",
         timeout_seconds="5",
         max_response_bytes="2048",
-        follow_redirects="true",
     )
 
     _add_http_client(project_dir, media_params)

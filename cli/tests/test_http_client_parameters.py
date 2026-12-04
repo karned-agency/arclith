@@ -11,7 +11,6 @@ def test_http_client_scaffold_parameters_normalize_template_values() -> None:
             "base_url": "https://media.example/v1/",
             "timeout_seconds": "12.5",
             "max_response_bytes": "4096",
-            "follow_redirects": "false",
         }
     )
 
@@ -20,7 +19,6 @@ def test_http_client_scaffold_parameters_normalize_template_values() -> None:
         "base_url": "https://media.example/v1",
         "timeout_seconds": "12.5",
         "max_response_bytes": "4096",
-        "follow_redirects": False,
     }
 
 
@@ -32,6 +30,5 @@ def test_http_client_scaffold_parameters_reject_invalid_settings() -> None:
                 "base_url": "https://media.example/v1\\unexpected",
                 "timeout_seconds": "12.5",
                 "max_response_bytes": "4096",
-                "follow_redirects": "false",
             }
         )

@@ -41,7 +41,7 @@ class HttpxClient(HttpClientPort):
             base_url=settings.base_url,
             headers=_identity_encoding_headers(settings.headers),
             timeout=settings.timeout_seconds,
-            follow_redirects=settings.follow_redirects,
+            follow_redirects=False,
             transport=transport,
         )
 

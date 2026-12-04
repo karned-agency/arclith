@@ -31,7 +31,6 @@ class HttpClientScaffoldParameters(BaseModel):
                     "base_url": params["base_url"],
                     "timeout_seconds": params["timeout_seconds"],
                     "max_response_bytes": params["max_response_bytes"],
-                    "follow_redirects": params["follow_redirects"],
                 },
             }
         )
@@ -43,5 +42,4 @@ class HttpClientScaffoldParameters(BaseModel):
             "base_url": self.settings.base_url,
             "timeout_seconds": str(self.settings.timeout_seconds),
             "max_response_bytes": str(self.settings.max_response_bytes),
-            "follow_redirects": self.settings.follow_redirects,
         }

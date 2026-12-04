@@ -130,7 +130,6 @@ arclith-cli add-adapter \
   --param base_url=https://media.internal/v1 \
   --param timeout_seconds=15 \
   --param max_response_bytes=10485760 \
-  --param follow_redirects=false \
   --yes
 ```
 
@@ -143,20 +142,18 @@ clients:
     base_url: https://media.internal/v1
     timeout_seconds: 15.0
     max_response_bytes: 10485760
-    follow_redirects: false
     headers:
       Accept: application/json
   billing:
     base_url: https://billing.internal/api
     timeout_seconds: 5.0
     max_response_bytes: 1048576
-    follow_redirects: false
 ```
 
 `base_url` doit être une URL HTTP(S) sans credentials, query, fragment ni
-antislash. En production, préférer HTTPS. Le timeout couvre les phases HTTPX et les
-redirections sont désactivées par défaut : les suivre peut changer d'origine ou
-masquer une erreur de protocole.
+antislash. En production, préférer HTTPS. Le timeout couvre les phases HTTPX.
+Les redirections ne sont jamais suivies : le client retourne le statut `3xx`
+et l'adapter projet décide explicitement si une `Location` peut être suivie.
 
 Les headers statiques non sensibles, par exemple `Accept` ou `User-Agent`,
 peuvent être configurés par client. Ne passer aucun token au scaffold. Pour un
@@ -182,8 +179,9 @@ La variable contient alors la valeur entière du header, par exemple
   décompression automatique de dépasser la limite mémoire. Un projet qui a
   besoin de réponses compressées doit implémenter un décodage borné dans son
   adapter, avec une limite explicite sur la taille décompressée.
-- Configurer `follow_redirects: false` sauf décision explicite et testée ; le
-  comportement par défaut rend les redirections visibles à l'adapter projet.
+- Les redirections sont toujours retournées telles quelles. Cette primitive ne
+  suit pas de `Location`, afin d'appliquer les limites de taille et d'encodage
+  avant toute décision d'appel supplémentaire.
 - Définir les retries dans l'adapter projet, uniquement après avoir qualifié
   l'opération comme sûre ou protégée par une clé d'idempotence.
 - Traduire explicitement les erreurs techniques vers la taxonomie métier sans
