@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from gzip import compress
 
 import httpx
 import pytest
@@ -7,6 +8,7 @@ from arclith.adapters.outbound.httpx import HttpxClient
 from arclith.domain.ports.outbound.http_client import (
     HttpClientResponseTooLarge,
     HttpClientTimeout,
+    HttpClientUnsupportedContentEncoding,
     HttpClientUnavailable,
     HttpRequest,
 )
@@ -119,6 +121,56 @@ async def test_httpx_client_rejects_streamed_response_larger_than_limit() -> Non
             await client.request(HttpRequest(method="GET", path="documents"))
     finally:
         await client.aclose()
+
+
+class _UnreadCompressedResponse(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+        self.was_read = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        self.was_read = True
+        yield self.content
+
+
+async def test_httpx_client_rejects_compressed_response_before_decompression() -> None:
+    compressed_content = compress(b"a" * 8 * 1024 * 1024)
+    stream = _UnreadCompressedResponse(compressed_content)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept-encoding"] == "identity"
+        return httpx.Response(
+            200,
+            headers={
+                "content-encoding": "gzip",
+                "content-length": str(len(compressed_content)),
+            },
+            stream=stream,
+        )
+
+    client = HttpxClient(
+        "documents",
+        _settings(
+            max_response_bytes=65536,
+            headers={"Accept-Encoding": "gzip"},
+        ),
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        with pytest.raises(
+            HttpClientUnsupportedContentEncoding, match="Content-Encoding"
+        ):
+            await client.request(
+                HttpRequest(
+                    method="GET",
+                    path="documents",
+                    headers={"Accept-Encoding": "br"},
+                )
+            )
+    finally:
+        await client.aclose()
+
+    assert stream.was_read is False
 
 
 async def test_httpx_client_does_not_follow_redirects_by_default() -> None:

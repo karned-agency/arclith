@@ -59,6 +59,7 @@ def test_public_http_client_exports():
     assert arclith.build_http_client is not None
     assert arclith.HttpClientPort is not None
     assert arclith.HttpRequest is not None
+    assert arclith.HttpClientUnsupportedContentEncoding is not None
 
 
 def test_public_vector_store_exports():

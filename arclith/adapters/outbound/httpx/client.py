@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import httpx
@@ -9,6 +10,7 @@ from arclith.domain.ports.outbound.http_client import (
     HttpClientPort,
     HttpClientResponseTooLarge,
     HttpClientTimeout,
+    HttpClientUnsupportedContentEncoding,
     HttpClientUnavailable,
     HttpRequest,
     HttpResponse,
@@ -16,8 +18,15 @@ from arclith.domain.ports.outbound.http_client import (
 from arclith.infrastructure.settings.http_client import HttpClientSettings
 
 
+def _identity_encoding_headers(headers: Mapping[str, str]) -> httpx.Headers:
+    """Return request headers that prevent automatic response decompression."""
+    identity_headers = httpx.Headers(headers)
+    identity_headers["Accept-Encoding"] = "identity"
+    return identity_headers
+
+
 class HttpxClient(HttpClientPort):
-    """HTTPX implementation with a configured origin and bounded response body."""
+    """HTTPX implementation with identity encoding and a bounded response body."""
 
     def __init__(
         self,
@@ -30,7 +39,7 @@ class HttpxClient(HttpClientPort):
         self._max_response_bytes = settings.max_response_bytes
         self._client = httpx.AsyncClient(
             base_url=settings.base_url,
-            headers=settings.headers,
+            headers=_identity_encoding_headers(settings.headers),
             timeout=settings.timeout_seconds,
             follow_redirects=settings.follow_redirects,
             transport=transport,
@@ -47,10 +56,11 @@ class HttpxClient(HttpClientPort):
             async with self._client.stream(
                 request.method,
                 request.path,
-                headers=request.headers,
+                headers=_identity_encoding_headers(request.headers),
                 params=request.query,
                 content=request.content,
             ) as response:
+                self._assert_supported_content_encoding(response)
                 self._assert_declared_size(request, response)
                 content = await self._read_bounded_content(response)
         except HttpClientResponseTooLarge:
@@ -76,6 +86,14 @@ class HttpxClient(HttpClientPort):
 
     async def aclose(self) -> None:
         await self._client.aclose()
+
+    def _assert_supported_content_encoding(self, response: httpx.Response) -> None:
+        content_encoding = response.headers.get("content-encoding", "identity")
+        if content_encoding.strip().lower() not in {"", "identity"}:
+            raise HttpClientUnsupportedContentEncoding(
+                f"HTTP client '{self._client_name}' does not support "
+                f"response Content-Encoding {content_encoding!r}"
+            )
 
     def _assert_declared_size(
         self, request: HttpRequest, response: httpx.Response

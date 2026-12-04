@@ -100,6 +100,7 @@ payload :
 | `HttpClientTimeout` | le timeout configuré a expiré |
 | `HttpClientUnavailable` | DNS, connexion ou transport indisponible |
 | `HttpClientResponseTooLarge` | le body dépasse `max_response_bytes` |
+| `HttpClientUnsupportedContentEncoding` | la réponse est compressée, donc refusée avant lecture |
 | `HttpClientInvalidRequest` | requête locale invalide avant envoi |
 
 Les réponses `4xx` et `5xx` restent des `HttpResponse`. Cette neutralité évite
@@ -176,6 +177,11 @@ La variable contient alors la valeur entière du header, par exemple
 - Fixer `max_response_bytes` au besoin réel de l'appel. Ce client lit un body
   entièrement en mémoire, avec une limite vérifiée dès `Content-Length` puis à
   chaque chunk.
+- Le client impose `Accept-Encoding: identity` et refuse tout
+  `Content-Encoding` différent avant de lire le body. Cela empêche une
+  décompression automatique de dépasser la limite mémoire. Un projet qui a
+  besoin de réponses compressées doit implémenter un décodage borné dans son
+  adapter, avec une limite explicite sur la taille décompressée.
 - Configurer `follow_redirects: false` sauf décision explicite et testée ; le
   comportement par défaut rend les redirections visibles à l'adapter projet.
 - Définir les retries dans l'adapter projet, uniquement après avoir qualifié
@@ -212,6 +218,7 @@ est rejeté, et `aclose()` est appelé au shutdown.
 | client `not configured` | le nom passé à `app.http_client()` ne correspond pas à `clients` | conserver un nom `snake_case` identique |
 | `HttpClientTimeout` | service lent, indisponible ou timeout trop faible | mesurer puis ajuster le timeout ; ne pas activer un retry aveugle |
 | `HttpClientResponseTooLarge` | réponse trop volumineuse pour le contrat | réduire la réponse ou fixer une limite justifiée |
+| `HttpClientUnsupportedContentEncoding` | réponse compressée | demander une réponse non compressée, ou implémenter un décodage borné dans l'adapter projet |
 | erreur de secret au chargement | mapping `Authorization` non résolu | vérifier la variable ou le resolver, sans écrire le token dans le YAML |
 
 ## Projet

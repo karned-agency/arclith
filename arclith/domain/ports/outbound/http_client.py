@@ -62,6 +62,10 @@ class HttpClientResponseTooLarge(HttpClientError):
     """Raised when a response exceeds the configured byte limit."""
 
 
+class HttpClientUnsupportedContentEncoding(HttpClientError):
+    """Raised before reading a response with an unsupported content encoding."""
+
+
 class _HttpModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
