@@ -50,6 +50,13 @@ rapide en tutoriel complet.
         <strong>Tester une conversation</strong>
         <p>Normaliser un message, résoudre son identité, répondre et vérifier la déduplication avec le fake mémoire.</p>
       </a>
+
+      <a class="academy-card" href="http-client/">
+        <img src="../assets/academy/production.png" alt="" decoding="async" loading="lazy" />
+        <span class="academy-card__kicker">HTTP sortant</span>
+        <strong>Appeler une API externe</strong>
+        <p>Configurer un client nommé, ses limites et son cycle de vie, puis l'injecter dans un adapter métier.</p>
+      </a>
     </div>
   </section>
 
@@ -69,6 +76,7 @@ rapide en tutoriel complet.
       <a href="bus/">3. Bus RabbitMQ</a>
       <a href="channel/">4. Channel mémoire</a>
       <a href="agent/">5. Agent LangGraph</a>
+      <a href="http-client/">Client HTTP sortant</a>
       <a href="../learning/local-ai-validation/">Validation IA locale</a>
       <a href="../tutorials/todo-list/">Projet Todo complet</a>
     </div>

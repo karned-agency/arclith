@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.prompt import Confirm, Prompt
 
 from arclith_cli.capabilities import AdapterSpec, ParameterSpec
+from arclith_cli.http_client_parameters import HttpClientScaffoldParameters
 
 console = Console()
 _UV_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -59,6 +60,7 @@ def _normalize_adapter_params(
 ) -> dict[str, Any]:
     normalizers = {
         ("http", "cache-control"): _normalize_cache_control_params,
+        ("http-client", "httpx"): _normalize_http_client_params,
         ("command-bus", "rabbitmq"): _normalize_rabbitmq_command_bus_params,
         ("runtime", "docker-image"): _normalize_docker_image_params,
         ("agent-persistence", "langgraph"): _normalize_agent_persistence_params,
@@ -67,6 +69,19 @@ def _normalize_adapter_params(
     }
     normalize = normalizers.get((adapter.capability, adapter.name))
     return normalize(params) if normalize is not None else params
+
+
+def _normalize_http_client_params(params: dict[str, Any]) -> dict[str, Any]:
+    """Use the core Pydantic model as the single validation source of truth."""
+    from pydantic import ValidationError
+
+    try:
+        scaffold_params = HttpClientScaffoldParameters.from_adapter_params(params)
+    except ValidationError as exc:
+        console.print(f"[red]✗[/red] Configuration http-client invalide: {exc}")
+        raise typer.Exit(1) from None
+
+    return scaffold_params.template_values()
 
 
 def _normalize_langsmith_params(params: dict[str, Any]) -> dict[str, Any]:

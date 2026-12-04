@@ -34,6 +34,7 @@ nav:
       - MCP: quickstarts/mcp.md
       - Bus: quickstarts/bus.md
       - Channel: quickstarts/channel.md
+      - Client HTTP: quickstarts/http-client.md
       - Agent: quickstarts/agent.md
   - Foundations:
       - Préparer son poste: learning/setup.md
@@ -93,6 +94,7 @@ nav:
       - Tenant: capabilities/tenant.md
       - License: capabilities/license.md
       - HTTP: capabilities/http.md
+      - Client HTTP: capabilities/http-client.md
       - LLM: capabilities/llm.md
       - Embedding: capabilities/embedding.md
       - Vector Store: capabilities/vector-store.md
