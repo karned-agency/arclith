@@ -26,6 +26,42 @@ def _minimal_project(tmp_path: Path) -> Path:
     return project_dir
 
 
+def _http_client_params(
+    *,
+    client_name: str,
+    base_url: str,
+    timeout_seconds: str = "30",
+    max_response_bytes: str = "1024",
+    follow_redirects: str = "false",
+) -> dict[str, str]:
+    return {
+        "client_name": client_name,
+        "base_url": base_url,
+        "timeout_seconds": timeout_seconds,
+        "max_response_bytes": max_response_bytes,
+        "follow_redirects": follow_redirects,
+    }
+
+
+def _add_http_client(project_dir: Path, params: dict[str, str]) -> None:
+    add_adapter_and_record(
+        project_dir=project_dir,
+        capability_name="http-client",
+        adapter="httpx",
+        entity_names=None,
+        all_entities=False,
+        activate=False,
+        db_name=None,
+        multitenant=None,
+        duckdb_path=None,
+        adapter_params=params,
+        profile=None,
+        yes=True,
+        dry_run=False,
+        record=True,
+    )
+
+
 def test_http_client_capability_catalog_is_exposed() -> None:
     capability = get_capability("http-client")
 
@@ -64,53 +100,22 @@ def test_add_http_client_scaffolds_multiple_named_clients_and_recipe(
     tmp_path: Path,
 ) -> None:
     project_dir = _minimal_project(tmp_path)
-    media_params = {
-        "client_name": "media_storage",
-        "base_url": "https://media.example/v1",
-        "timeout_seconds": "12.5",
-        "max_response_bytes": "4096",
-        "follow_redirects": "false",
-    }
-    billing_params = {
-        "client_name": "billing",
-        "base_url": "https://billing.example/api",
-        "timeout_seconds": "5",
-        "max_response_bytes": "2048",
-        "follow_redirects": "true",
-    }
+    media_params = _http_client_params(
+        client_name="media_storage",
+        base_url="https://media.example/v1",
+        timeout_seconds="12.5",
+        max_response_bytes="4096",
+    )
+    billing_params = _http_client_params(
+        client_name="billing",
+        base_url="https://billing.example/api",
+        timeout_seconds="5",
+        max_response_bytes="2048",
+        follow_redirects="true",
+    )
 
-    add_adapter_and_record(
-        project_dir=project_dir,
-        capability_name="http-client",
-        adapter="httpx",
-        entity_names=None,
-        all_entities=False,
-        activate=False,
-        db_name=None,
-        multitenant=None,
-        duckdb_path=None,
-        adapter_params=media_params,
-        profile=None,
-        yes=True,
-        dry_run=False,
-        record=True,
-    )
-    add_adapter_and_record(
-        project_dir=project_dir,
-        capability_name="http-client",
-        adapter="httpx",
-        entity_names=None,
-        all_entities=False,
-        activate=False,
-        db_name=None,
-        multitenant=None,
-        duckdb_path=None,
-        adapter_params=billing_params,
-        profile=None,
-        yes=True,
-        dry_run=False,
-        record=True,
-    )
+    _add_http_client(project_dir, media_params)
+    _add_http_client(project_dir, billing_params)
 
     config_path = project_dir / "config/adapters/outbound/http_client.yaml"
     config_text = config_path.read_text(encoding="utf-8")
@@ -143,7 +148,9 @@ def test_add_http_client_scaffolds_multiple_named_clients_and_recipe(
         "12.5",
         "5.0",
     ]
-    assert [step.args["params"]["max_response_bytes"] for step in recipe.steps[-2:]] == [
+    assert [
+        step.args["params"]["max_response_bytes"] for step in recipe.steps[-2:]
+    ] == [
         "4096",
         "2048",
     ]
@@ -151,9 +158,9 @@ def test_add_http_client_scaffolds_multiple_named_clients_and_recipe(
     replay_project = _minimal_project(tmp_path / "replay")
     replay_recipe(recipe, recipe.steps, target_dir=replay_project, strict=True)
 
-    assert (
-        replay_project / "config/adapters/outbound/http_client.yaml"
-    ).read_text(encoding="utf-8") == config_text
+    assert (replay_project / "config/adapters/outbound/http_client.yaml").read_text(
+        encoding="utf-8"
+    ) == config_text
 
 
 @pytest.mark.parametrize("client_name", ["on", "true", "null"])
@@ -163,27 +170,12 @@ def test_add_http_client_preserves_yaml_boolean_like_client_names(
 ) -> None:
     project_dir = _minimal_project(tmp_path)
 
-    add_adapter_and_record(
-        project_dir=project_dir,
-        capability_name="http-client",
-        adapter="httpx",
-        entity_names=None,
-        all_entities=False,
-        activate=False,
-        db_name=None,
-        multitenant=None,
-        duckdb_path=None,
-        adapter_params={
-            "client_name": client_name,
-            "base_url": "https://remote.example/v1",
-            "timeout_seconds": "30",
-            "max_response_bytes": "1024",
-            "follow_redirects": "false",
-        },
-        profile=None,
-        yes=True,
-        dry_run=False,
-        record=True,
+    _add_http_client(
+        project_dir,
+        _http_client_params(
+            client_name=client_name,
+            base_url="https://remote.example/v1",
+        ),
     )
 
     from arclith import Arclith
@@ -197,31 +189,18 @@ def test_add_http_client_preserves_yaml_boolean_like_client_names(
     }
 
 
-def test_add_http_client_rejects_backslash_before_rendering_yaml(tmp_path: Path) -> None:
+def test_add_http_client_rejects_backslash_before_rendering_yaml(
+    tmp_path: Path,
+) -> None:
     project_dir = _minimal_project(tmp_path)
 
     with pytest.raises(typer.Exit):
-        add_adapter_and_record(
-            project_dir=project_dir,
-            capability_name="http-client",
-            adapter="httpx",
-            entity_names=None,
-            all_entities=False,
-            activate=False,
-            db_name=None,
-            multitenant=None,
-            duckdb_path=None,
-            adapter_params={
-                "client_name": "remote",
-                "base_url": "https://remote.example/v1\\unexpected",
-                "timeout_seconds": "30",
-                "max_response_bytes": "1024",
-                "follow_redirects": "false",
-            },
-            profile=None,
-            yes=True,
-            dry_run=False,
-            record=True,
+        _add_http_client(
+            project_dir,
+            _http_client_params(
+                client_name="remote",
+                base_url="https://remote.example/v1\\unexpected",
+            ),
         )
 
     assert not (project_dir / "config/adapters/outbound/http_client.yaml").exists()

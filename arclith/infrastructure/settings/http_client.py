@@ -1,20 +1,20 @@
 from __future__ import annotations
 
-import re
-from typing import Annotated
+from typing import Annotated, TypeAlias
 from urllib.parse import urlsplit
 
 from pydantic import (
+    AfterValidator,
     Field,
     PositiveFloat,
     PositiveInt,
     StringConstraints,
-    field_validator,
 )
 
+from arclith.domain.models.http import HttpHeaders
 from arclith.infrastructure.settings._base import SettingsModel
 
-HttpClientName = Annotated[
+HttpClientName: TypeAlias = Annotated[
     str,
     StringConstraints(
         strip_whitespace=True,
@@ -22,11 +22,19 @@ HttpClientName = Annotated[
         min_length=1,
     ),
 ]
-HttpClientAdapter = Annotated[
+HttpClientAdapter: TypeAlias = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1),
 ]
-_HEADER_NAME = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+
+
+def _normalize_http_client_base_url(value: str) -> str:
+    normalized = value.strip().rstrip("/")
+    if not _is_safe_base_url(normalized):
+        raise ValueError(
+            "http-client base_url must be a credential-free HTTP URL without query or fragment"
+        )
+    return normalized
 
 
 def _is_safe_base_url(value: str) -> bool:
@@ -46,37 +54,19 @@ def _is_safe_base_url(value: str) -> bool:
     )
 
 
+HttpClientBaseUrl: TypeAlias = Annotated[
+    str, AfterValidator(_normalize_http_client_base_url)
+]
+
+
 class HttpClientSettings(SettingsModel):
     """One named remote endpoint, shared by a project-specific adapter."""
 
-    base_url: str
+    base_url: HttpClientBaseUrl
     timeout_seconds: PositiveFloat = 30.0
     max_response_bytes: PositiveInt = 10 * 1024 * 1024
     follow_redirects: bool = False
-    headers: dict[str, str] = Field(default_factory=dict)
-
-    @field_validator("base_url")
-    @classmethod
-    def validate_base_url(cls, value: str) -> str:
-        normalized = value.strip().rstrip("/")
-        if not _is_safe_base_url(normalized):
-            raise ValueError(
-                "http-client base_url must be a credential-free HTTP URL without query or fragment"
-            )
-        return normalized
-
-    @field_validator("headers")
-    @classmethod
-    def validate_headers(cls, value: dict[str, str]) -> dict[str, str]:
-        normalized: dict[str, str] = {}
-        for name, header_value in value.items():
-            key = name.strip()
-            if not _HEADER_NAME.fullmatch(key):
-                raise ValueError("http-client header names must be valid HTTP tokens")
-            if "\r" in header_value or "\n" in header_value:
-                raise ValueError("http-client header values must not contain newlines")
-            normalized[key] = header_value
-        return normalized
+    headers: HttpHeaders = Field(default_factory=dict)
 
 
 class HttpClientsSettings(SettingsModel):

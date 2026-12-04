@@ -53,6 +53,10 @@ Le contrat public comporte trois éléments :
 - `HttpResponse` : statut, headers et contenu binaire borné ;
 - `HttpClientPort` : `request()` et `aclose()`.
 
+`HttpRequest`, `HttpResponse` et la configuration des clients sont des contrats
+Pydantic : les primitives HTTP et les valeurs de configuration sont validées à
+la construction, avant que l'adapter HTTPX ne fasse un appel réseau.
+
 Un chemin est relatif à `base_url`. Les URLs absolues, query strings, fragments
 et segments `.` ou `..` sont refusés avant I/O. Cela évite de contourner
 accidentellement le service configuré ou son préfixe API.

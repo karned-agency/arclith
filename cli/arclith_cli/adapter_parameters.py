@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.prompt import Confirm, Prompt
 
 from arclith_cli.capabilities import AdapterSpec, ParameterSpec
+from arclith_cli.http_client_parameters import HttpClientScaffoldParameters
 
 console = Console()
 _UV_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -74,35 +75,13 @@ def _normalize_http_client_params(params: dict[str, Any]) -> dict[str, Any]:
     """Use the core Pydantic model as the single validation source of truth."""
     from pydantic import ValidationError
 
-    from arclith.infrastructure.settings.http_client import HttpClientsSettings
-
-    client_name = str(params["client_name"]).strip()
     try:
-        configured = HttpClientsSettings.model_validate(
-            {
-                "adapter": "httpx",
-                "clients": {
-                    client_name: {
-                        "base_url": params["base_url"],
-                        "timeout_seconds": params["timeout_seconds"],
-                        "max_response_bytes": params["max_response_bytes"],
-                        "follow_redirects": params["follow_redirects"],
-                    }
-                },
-            }
-        )
+        scaffold_params = HttpClientScaffoldParameters.from_adapter_params(params)
     except ValidationError as exc:
         console.print(f"[red]✗[/red] Configuration http-client invalide: {exc}")
         raise typer.Exit(1) from None
 
-    settings = configured.clients[client_name]
-    return {
-        "client_name": client_name,
-        "base_url": settings.base_url,
-        "timeout_seconds": str(settings.timeout_seconds),
-        "max_response_bytes": str(settings.max_response_bytes),
-        "follow_redirects": settings.follow_redirects,
-    }
+    return scaffold_params.template_values()
 
 
 def _normalize_langsmith_params(params: dict[str, Any]) -> dict[str, Any]:

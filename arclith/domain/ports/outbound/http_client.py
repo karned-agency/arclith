@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import re
 from abc import ABC, abstractmethod
-from typing import Annotated
+from typing import Annotated, TypeAlias
 from urllib.parse import unquote, urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-_HTTP_TOKEN = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+from arclith.domain.models.http import HttpHeaders, HttpMethod
 
 
 def _is_relative_http_path(value: str) -> bool:
@@ -22,6 +21,25 @@ def _is_relative_http_path(value: str) -> bool:
             "\\" in value,
         )
     )
+
+
+def _normalize_relative_http_path(value: str) -> str:
+    normalized = value.strip()
+    if not _is_relative_http_path(normalized):
+        raise ValueError("HTTP request path must be relative to the configured client")
+
+    relative = urlsplit(normalized).path.lstrip("/")
+    if not _is_relative_http_path(relative):
+        raise ValueError("HTTP request path must be relative to the configured client")
+    decoded_segments = unquote(relative).split("/")
+    if any(segment in {".", ".."} for segment in decoded_segments):
+        raise ValueError("HTTP request path must not contain traversal segments")
+    return relative
+
+
+RelativeHttpPath: TypeAlias = Annotated[
+    str, AfterValidator(_normalize_relative_http_path)
+]
 
 
 class HttpClientError(Exception):
@@ -57,58 +75,18 @@ class HttpRequest(_HttpModel):
     fragments and traversal segments are rejected.
     """
 
-    method: Annotated[str, Field(min_length=1)]
-    path: str = ""
-    headers: dict[str, str] = Field(default_factory=dict)
+    method: HttpMethod
+    path: RelativeHttpPath = ""
+    headers: HttpHeaders = Field(default_factory=dict)
     query: dict[str, str | tuple[str, ...]] = Field(default_factory=dict)
     content: bytes | None = None
-
-    @field_validator("method")
-    @classmethod
-    def normalize_method(cls, value: str) -> str:
-        normalized = value.strip().upper()
-        if not _HTTP_TOKEN.fullmatch(normalized):
-            raise ValueError("HTTP method must be a valid token")
-        return normalized
-
-    @field_validator("path")
-    @classmethod
-    def normalize_relative_path(cls, value: str) -> str:
-        normalized = value.strip()
-        if not _is_relative_http_path(normalized):
-            raise ValueError(
-                "HTTP request path must be relative to the configured client"
-            )
-
-        relative = urlsplit(normalized).path.lstrip("/")
-        if not _is_relative_http_path(relative):
-            raise ValueError(
-                "HTTP request path must be relative to the configured client"
-            )
-        decoded_segments = unquote(relative).split("/")
-        if any(segment in {".", ".."} for segment in decoded_segments):
-            raise ValueError("HTTP request path must not contain traversal segments")
-        return relative
-
-    @field_validator("headers")
-    @classmethod
-    def validate_headers(cls, value: dict[str, str]) -> dict[str, str]:
-        normalized: dict[str, str] = {}
-        for name, header_value in value.items():
-            key = name.strip()
-            if not _HTTP_TOKEN.fullmatch(key):
-                raise ValueError("HTTP request header names must be valid HTTP tokens")
-            if "\r" in header_value or "\n" in header_value:
-                raise ValueError("HTTP request header values must not contain newlines")
-            normalized[key] = header_value
-        return normalized
 
 
 class HttpResponse(_HttpModel):
     """A bounded HTTP response returned without business-status interpretation."""
 
     status_code: Annotated[int, Field(ge=100, le=599)]
-    headers: dict[str, str] = Field(default_factory=dict)
+    headers: HttpHeaders = Field(default_factory=dict)
     content: bytes = b""
 
     @property

@@ -5,11 +5,17 @@ from arclith.domain.ports.outbound.http_client import HttpRequest, HttpResponse
 
 
 def test_http_request_normalizes_method_and_relative_path() -> None:
-    request = HttpRequest(method=" get ", path="/v1/documents", query={"page": "1"})
+    request = HttpRequest(
+        method=" get ",
+        path="/v1/documents",
+        query={"page": "1"},
+        headers={" X-Request-Id ": "request-1"},
+    )
 
     assert request.method == "GET"
     assert request.path == "v1/documents"
     assert request.query == {"page": "1"}
+    assert request.headers == {"X-Request-Id": "request-1"}
 
 
 @pytest.mark.parametrize(

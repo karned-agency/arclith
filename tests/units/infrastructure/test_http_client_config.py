@@ -63,5 +63,14 @@ def test_http_client_settings_rejects_unsafe_header(headers: dict[str, str]) -> 
         )
 
 
+def test_http_client_settings_normalizes_http_header_names() -> None:
+    settings = HttpClientSettings(
+        base_url="https://media.example/v1",
+        headers={" Accept ": "application/json"},
+    )
+
+    assert settings.headers == {"Accept": "application/json"}
+
+
 def test_app_config_keeps_http_client_optional() -> None:
     assert AppConfig().adapters.http_client is None
