@@ -30,7 +30,7 @@ HTTP_CLIENT_CAPABILITY = CapabilitySpec(
                     template="""\
 adapter: httpx
 clients:
-  {client_name}:
+  "{client_name}":
     base_url: "{base_url}"
     timeout_seconds: {timeout_seconds}
     max_response_bytes: {max_response_bytes}

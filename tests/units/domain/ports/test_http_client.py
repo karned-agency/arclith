@@ -16,7 +16,9 @@ def test_http_request_normalizes_method_and_relative_path() -> None:
     "path",
     [
         "https://untrusted.example/data",
+        "/https://untrusted.example/data",
         "//untrusted.example/data",
+        "items\\windows-style",
         "items?admin=true",
         "items#fragment",
         "../private",

@@ -70,6 +70,35 @@ async def test_httpx_client_rejects_response_larger_than_declared_limit() -> Non
         await client.aclose()
 
 
+@pytest.mark.parametrize(
+    ("method", "status_code"),
+    [("HEAD", 200), ("GET", 304)],
+)
+async def test_httpx_client_keeps_bodyless_responses_with_large_content_length(
+    method: str,
+    status_code: int,
+) -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            status_code,
+            headers={"content-length": "65"},
+            content=b"",
+        )
+
+    client = HttpxClient(
+        "documents",
+        _settings(max_response_bytes=64),
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        response = await client.request(HttpRequest(method=method, path="documents"))
+    finally:
+        await client.aclose()
+
+    assert response.status_code == status_code
+    assert response.content == b""
+
+
 class _ChunkedResponse(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         yield b"a" * 32

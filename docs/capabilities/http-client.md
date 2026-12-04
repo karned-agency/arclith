@@ -148,8 +148,8 @@ clients:
     follow_redirects: false
 ```
 
-`base_url` doit être une URL HTTP(S) sans credentials, query ni fragment. En
-production, préférer HTTPS. Le timeout couvre les phases HTTPX et les
+`base_url` doit être une URL HTTP(S) sans credentials, query, fragment ni
+antislash. En production, préférer HTTPS. Le timeout couvre les phases HTTPX et les
 redirections sont désactivées par défaut : les suivre peut changer d'origine ou
 masquer une erreur de protocole.
 

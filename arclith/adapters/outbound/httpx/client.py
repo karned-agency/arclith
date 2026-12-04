@@ -51,7 +51,7 @@ class HttpxClient(HttpClientPort):
                 params=request.query,
                 content=request.content,
             ) as response:
-                self._assert_declared_size(response)
+                self._assert_declared_size(request, response)
                 content = await self._read_bounded_content(response)
         except HttpClientResponseTooLarge:
             raise
@@ -77,7 +77,11 @@ class HttpxClient(HttpClientPort):
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    def _assert_declared_size(self, response: httpx.Response) -> None:
+    def _assert_declared_size(
+        self, request: HttpRequest, response: httpx.Response
+    ) -> None:
+        if request.method == "HEAD" or response.status_code == 304:
+            return
         content_length = response.headers.get("content-length")
         if content_length is None:
             return
@@ -94,10 +98,10 @@ class HttpxClient(HttpClientPort):
     async def _read_bounded_content(self, response: httpx.Response) -> bytes:
         content = bytearray()
         async for chunk in response.aiter_bytes():
-            content.extend(chunk)
-            if len(content) > self._max_response_bytes:
+            if len(content) + len(chunk) > self._max_response_bytes:
                 raise HttpClientResponseTooLarge(
                     f"HTTP client '{self._client_name}' response exceeds "
                     f"max_response_bytes={self._max_response_bytes}"
                 )
+            content.extend(chunk)
         return bytes(content)

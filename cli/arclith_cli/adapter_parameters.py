@@ -96,7 +96,13 @@ def _normalize_http_client_params(params: dict[str, Any]) -> dict[str, Any]:
         raise typer.Exit(1) from None
 
     settings = configured.clients[client_name]
-    return {"client_name": client_name, **settings.model_dump()}
+    return {
+        "client_name": client_name,
+        "base_url": settings.base_url,
+        "timeout_seconds": str(settings.timeout_seconds),
+        "max_response_bytes": str(settings.max_response_bytes),
+        "follow_redirects": settings.follow_redirects,
+    }
 
 
 def _normalize_langsmith_params(params: dict[str, Any]) -> dict[str, Any]:

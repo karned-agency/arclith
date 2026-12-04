@@ -40,6 +40,7 @@ def test_load_config_dir_loads_named_http_clients(tmp_path: Path) -> None:
         "https://media.example/v1?token=secret",
         "https://media.example/v1#fragment",
         'https://media.example/"invalid',
+        "https://media.example/v1\\unexpected",
     ],
 )
 def test_http_client_settings_rejects_unsafe_base_urls(base_url: str) -> None:

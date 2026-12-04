@@ -46,6 +46,7 @@ class HttpClientSettings(SettingsModel):
         if (
             any(character.isspace() for character in normalized)
             or '"' in normalized
+            or "\\" in normalized
             or parsed.scheme not in {"http", "https"}
             or not parsed.hostname
             or parsed.username is not None

@@ -74,6 +74,15 @@ class HttpRequest(_HttpModel):
             )
 
         relative = parsed.path.lstrip("/")
+        normalized_target = urlsplit(relative)
+        if (
+            normalized_target.scheme
+            or normalized_target.netloc
+            or "\\" in relative
+        ):
+            raise ValueError(
+                "HTTP request path must be relative to the configured client"
+            )
         decoded_segments = unquote(relative).split("/")
         if any(segment in {".", ".."} for segment in decoded_segments):
             raise ValueError("HTTP request path must not contain traversal segments")
