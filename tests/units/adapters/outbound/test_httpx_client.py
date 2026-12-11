@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from gzip import compress
 
+import httpcore
 import httpx
 import pytest
 
@@ -80,11 +81,13 @@ async def test_httpx_client_keeps_bodyless_responses_with_large_content_length(
     method: str,
     status_code: int,
 ) -> None:
+    stream = _UnreadResponse(b"")
+
     async def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             status_code,
             headers={"content-length": "65"},
-            content=b"",
+            stream=stream,
         )
 
     client = HttpxClient(
@@ -99,13 +102,14 @@ async def test_httpx_client_keeps_bodyless_responses_with_large_content_length(
 
     assert response.status_code == status_code
     assert response.content == b""
+    assert stream.was_read is True
 
 
 @pytest.mark.parametrize(
     ("method", "status_code"),
     [("HEAD", 200), ("GET", 304)],
 )
-async def test_httpx_client_keeps_bodyless_encoded_responses_unread(
+async def test_httpx_client_drains_bodyless_encoded_responses_without_decoding(
     method: str,
     status_code: int,
 ) -> None:
@@ -131,7 +135,7 @@ async def test_httpx_client_keeps_bodyless_encoded_responses_unread(
     assert response.status_code == status_code
     assert response.headers["content-encoding"] == "gzip"
     assert response.content == b""
-    assert stream.was_read is False
+    assert stream.was_read is True
 
 
 class _ChunkedResponse(httpx.AsyncByteStream):
@@ -164,6 +168,85 @@ class _UnreadResponse(httpx.AsyncByteStream):
     async def __aiter__(self) -> AsyncIterator[bytes]:
         self.was_read = True
         yield self.content
+
+
+class _Http11ResponseStream(httpcore.AsyncNetworkStream):
+    def __init__(self, status_code: int) -> None:
+        reason = "OK" if status_code == 200 else "Not Modified"
+        response = (
+            f"HTTP/1.1 {status_code} {reason}\r\n"
+            "Content-Encoding: gzip\r\n"
+            "Content-Length: 8192\r\n"
+            "\r\n"
+        ).encode()
+        self._responses = [response, response]
+
+    async def read(self, _max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._responses.pop(0)
+
+    async def write(self, _buffer: bytes, timeout: float | None = None) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+    async def start_tls(self, **_kwargs: object) -> "_Http11ResponseStream":
+        raise AssertionError("HTTP/1.1 test transport must not negotiate TLS")
+
+    def get_extra_info(self, _info: str) -> None:
+        return None
+
+
+class _CountingHttp11Backend(httpcore.AsyncNetworkBackend):
+    def __init__(self, status_code: int) -> None:
+        self.connect_tcp_calls = 0
+        self._status_code = status_code
+
+    async def connect_tcp(self, **_kwargs: object) -> _Http11ResponseStream:
+        self.connect_tcp_calls += 1
+        return _Http11ResponseStream(self._status_code)
+
+    async def connect_unix_socket(
+        self, **_kwargs: object
+    ) -> httpcore.AsyncNetworkStream:
+        raise AssertionError("HTTP/1.1 test transport must use TCP")
+
+
+class _Http11Transport(httpx.AsyncHTTPTransport):
+    def __init__(self, backend: _CountingHttp11Backend) -> None:
+        super().__init__(http1=True, http2=False)
+        self._pool = httpcore.AsyncConnectionPool(
+            network_backend=backend,
+            max_keepalive_connections=1,
+            http1=True,
+            http2=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("method", "status_code"),
+    [("HEAD", 200), ("GET", 304)],
+)
+async def test_httpx_client_reuses_http11_connection_for_bodyless_responses(
+    method: str,
+    status_code: int,
+) -> None:
+    backend = _CountingHttp11Backend(status_code)
+    client = HttpxClient(
+        "documents",
+        _settings(base_url="http://remote.example/v1"),
+        transport=_Http11Transport(backend),
+    )
+    try:
+        for _ in range(2):
+            response = await client.request(
+                HttpRequest(method=method, path="documents")
+            )
+            assert response.content == b""
+    finally:
+        await client.aclose()
+
+    assert backend.connect_tcp_calls == 1
 
 
 async def test_httpx_client_rejects_compressed_response_before_decompression() -> None:

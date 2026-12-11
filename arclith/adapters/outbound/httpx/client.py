@@ -61,6 +61,7 @@ class HttpxClient(HttpClientPort):
                 content=request.content,
             ) as response:
                 if self._has_no_body(request, response):
+                    await self._drain_raw_response(response)
                     content = b""
                 else:
                     self._assert_supported_content_encoding(response)
@@ -101,6 +102,11 @@ class HttpxClient(HttpClientPort):
     @staticmethod
     def _has_no_body(request: HttpRequest, response: httpx.Response) -> bool:
         return request.method == "HEAD" or response.status_code == 304
+
+    @staticmethod
+    async def _drain_raw_response(response: httpx.Response) -> None:
+        async for _ in response.aiter_raw():
+            pass
 
     def _assert_declared_size(self, response: httpx.Response) -> None:
         content_length = response.headers.get("content-length")
