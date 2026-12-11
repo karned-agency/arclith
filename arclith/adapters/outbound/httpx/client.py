@@ -60,9 +60,12 @@ class HttpxClient(HttpClientPort):
                 params=request.query,
                 content=request.content,
             ) as response:
-                self._assert_supported_content_encoding(response)
-                self._assert_declared_size(request, response)
-                content = await self._read_bounded_content(response)
+                if self._has_no_body(request, response):
+                    content = b""
+                else:
+                    self._assert_supported_content_encoding(response)
+                    self._assert_declared_size(response)
+                    content = await self._read_bounded_content(response)
         except HttpClientResponseTooLarge:
             raise
         except httpx.TimeoutException as exc:
@@ -95,11 +98,11 @@ class HttpxClient(HttpClientPort):
                 f"response Content-Encoding {content_encoding!r}"
             )
 
-    def _assert_declared_size(
-        self, request: HttpRequest, response: httpx.Response
-    ) -> None:
-        if request.method == "HEAD" or response.status_code == 304:
-            return
+    @staticmethod
+    def _has_no_body(request: HttpRequest, response: httpx.Response) -> bool:
+        return request.method == "HEAD" or response.status_code == 304
+
+    def _assert_declared_size(self, response: httpx.Response) -> None:
         content_length = response.headers.get("content-length")
         if content_length is None:
             return

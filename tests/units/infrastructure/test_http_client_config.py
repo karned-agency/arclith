@@ -37,6 +37,8 @@ def test_load_config_dir_loads_named_http_clients(tmp_path: Path) -> None:
     [
         "https://user:password@media.example/v1",
         "https://media.example/v1?token=secret",
+        "https://media.example/v1?",
+        "https://media.example/v1?/",
         "https://media.example/v1#fragment",
         'https://media.example/"invalid',
         "https://media.example/v1\\unexpected",

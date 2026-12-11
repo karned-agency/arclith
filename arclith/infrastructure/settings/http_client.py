@@ -48,6 +48,7 @@ def _is_safe_base_url(value: str) -> bool:
             not parsed.hostname,
             parsed.username is not None,
             parsed.password is not None,
+            "?" in value,
             parsed.query,
             parsed.fragment,
         )
