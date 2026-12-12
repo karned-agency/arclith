@@ -37,6 +37,12 @@ from arclith.infrastructure.settings.embedding import (
     EmbeddingAdapter,
     EmbeddingSettings,
 )
+from arclith.infrastructure.settings.http_client import (
+    HttpClientAdapter,
+    HttpClientName,
+    HttpClientSettings,
+    HttpClientsSettings,
+)
 from arclith.infrastructure.settings.langsmith import (
     LangSmithCaptureSettings,
     LangSmithDiagnosticsSettings,
@@ -97,6 +103,10 @@ __all__ = [
     "DuckDBSettings",
     "EmbeddingAdapter",
     "EmbeddingSettings",
+    "HttpClientAdapter",
+    "HttpClientName",
+    "HttpClientSettings",
+    "HttpClientsSettings",
     "ETagSettings",
     "HttpSettings",
     "IdempotencySettings",

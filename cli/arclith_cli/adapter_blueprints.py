@@ -81,6 +81,10 @@ _PROFILES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         ("middleware", "policies", "schemas"),
         ("register", "dependencies", "errors"),
     ),
+    "http-client": (
+        ("clients", "contracts", "policies"),
+        ("client", "dependencies", "errors"),
+    ),
     "command-bus": (
         ("bindings", "contracts", "schemas", "policies"),
         ("register", "codec", "topology", "consumer", "publisher", "dependencies"),
@@ -146,6 +150,7 @@ _REFERENCES = {
     "agent": "https://docs.langchain.com/oss/python/langgraph/application-structure",
     "agent-persistence": "https://docs.langchain.com/oss/python/langgraph/persistence",
     "command-bus": "https://www.rabbitmq.com/docs/reliability",
+    "http-client": "https://www.python-httpx.org/async/",
 }
 
 _ROLE_GUIDANCE = {

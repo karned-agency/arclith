@@ -38,6 +38,7 @@ arclith-cli capabilities --json
 | [license](capabilities/license.md) | inbound | `role` | contrôler un droit d'accès |
 | [probe](capabilities/probe.md) | inbound | `server` | exposer `/health` et `/ready` |
 | [http](capabilities/http.md) | inbound | `idempotency`, `etag`, `cache-control` | durcir les conventions HTTP |
+| [http-client](capabilities/http-client.md) | outbound | `httpx` | appeler des APIs externes avec des clients nommés et bornés |
 | [repository](capabilities/repository.md) | outbound | `memory`, `mongodb`, `duckdb`, `mariadb`, `postgresql` | choisir les garanties, router par entité et opter pour un mapping PostgreSQL structuré |
 | [storage](capabilities/storage.md) | outbound | `filesystem`, `s3`, `azure-blob`, `gcs` | stocker fichiers et blobs |
 | [cache](capabilities/cache.md) | outbound | `memory`, `redis` | partager JWKS, tenants et idempotence |
@@ -64,6 +65,7 @@ arclith-cli capabilities --json
 | Pipeline RAG local | [embedding](capabilities/embedding.md) pour calculer les vecteurs, puis [vector-store](capabilities/vector-store.md) pour les indexer |
 | Observabilité locale | [OpenTelemetry de bout en bout](capabilities/opentelemetry.md), puis [observabilité production](production/observability.md) |
 | Fichiers et blobs | [storage](capabilities/storage.md), [quickstart filesystem](capabilities/storage/quickstart.md), puis [secrets](capabilities/secrets.md) pour les credentials |
+| API externe | [Quickstart HTTP Client](quickstarts/http-client.md), puis [http-client/httpx](capabilities/http-client.md) pour le contrat, la sécurité et le mapping métier |
 | Persistance métier | [repository, sa matrice et son routing multi-stores](capabilities/repository.md), puis [storage](capabilities/storage.md) ou [vector-store](capabilities/vector-store.md) pour les responsabilités distinctes |
 | Faits immuables et ingestion idempotente | [Blueprint append-only et contrat AppendOnlyStore](blueprints/append-only.md), distincts du repository CRUD ; store mémoire composé explicitement |
 | Travail suivi, annulation et retry | [Blueprint job](blueprints/job.md), ports d'exécution et store/runner mémoire non durables ; sélection explicite du moteur |

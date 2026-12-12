@@ -12,6 +12,7 @@ from arclith.domain.models.entity import Entity
 from arclith.domain.ports.outbound.channel import ChannelSender
 from arclith.domain.ports.outbound.embedding import EmbeddingPort
 from arclith.domain.ports.outbound.file_storage import FileStoragePort
+from arclith.domain.ports.outbound.http_client import HttpClientPort
 from arclith.domain.ports.outbound.logger import Logger
 from arclith.domain.ports.outbound.observability import (
     MetricPort,
@@ -30,6 +31,7 @@ from arclith.infrastructure.config import (
 from arclith.infrastructure.channel_factory import ChannelSenderRegistry
 from arclith.infrastructure.embedding_factory import EmbeddingRegistry
 from arclith.infrastructure.file_storage_factory import FileStorageRegistry
+from arclith.infrastructure.http_client_factory import HttpClientRegistry
 from arclith.infrastructure.langgraph_bootstrap import (
     LANGGRAPH_UNSET as _LANGGRAPH_UNSET,
 )
@@ -154,6 +156,27 @@ class Arclith:
         from arclith.infrastructure.file_storage_factory import build_file_storage
 
         return build_file_storage(self.config, self.logger, registry=registry)
+
+    def http_client(
+        self,
+        client_name: str,
+        *,
+        registry: HttpClientRegistry | None = None,
+    ) -> HttpClientPort:
+        """Build one configured outbound HTTP client.
+
+        The caller owns the async lifecycle and must call ``aclose()`` during
+        application shutdown (or use the concrete ``HttpxClient`` as an async
+        context manager).
+        """
+        from arclith.infrastructure.http_client_factory import build_http_client
+
+        return build_http_client(
+            self.config,
+            client_name,
+            self.logger,
+            registry=registry,
+        )
 
     def channel_sender(
         self,

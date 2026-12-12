@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Capability HTTP Client** — client HTTP sortant `http-client/httpx` avec
+  configuration multi-clients nommés, validation Pydantic, réponses bornées,
+  erreurs techniques explicites, registry injectable et scaffold CLI/rejouable.
+  Les statuts, retries, secrets et règles d'idempotence restent des décisions
+  explicites de l'adapter métier du projet.
+
 - **Migration additive de state-machine** — `migrate-blueprint state-machine`
   ajoute explicitement des transitions entre états déjà installés, régénère les
   seuls artefacts canoniques concernés et inscrit les digests source/cible dans

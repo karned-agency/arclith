@@ -8,6 +8,7 @@ from arclith.infrastructure.settings._base import SettingsModel
 
 from arclith.infrastructure.settings.channel import ChannelSettings
 from arclith.infrastructure.settings.embedding import EmbeddingSettings
+from arclith.infrastructure.settings.http_client import HttpClientsSettings
 from arclith.infrastructure.settings.langgraph import LangGraphSettings
 from arclith.infrastructure.settings.langsmith import LangSmithSettings
 from arclith.infrastructure.settings.llm import LMSettings
@@ -60,6 +61,7 @@ class AdaptersSettings(SettingsModel):
     postgresql: PostgreSQLSettings | None = None
     storage: StorageSettings | None = None
     embedding: EmbeddingSettings | None = None
+    http_client: HttpClientsSettings | None = None
     vector_store: VectorStoreSettings | None = None
     channel: ChannelSettings = Field(default_factory=ChannelSettings)
     lm: LMSettings | None = None
