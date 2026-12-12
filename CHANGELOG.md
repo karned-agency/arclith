@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+---
+
+## [0.34.0] — 2026-12-12
+
 ### Added
 
 - **Capability HTTP Client** — client HTTP sortant `http-client/httpx` avec
@@ -15,6 +19,11 @@
   seuls artefacts canoniques concernés et inscrit les digests source/cible dans
   la recette rejouable. Les transitions, états et fichiers communs modifiés par
   le projet sont refusés plutôt qu'écrasés.
+
+### Changed
+
+- **Versions release** — `arclith` passe à `0.34.0`; `arclith-cli` passe à
+  `0.31.0` et dépend de `arclith>=0.34.0`.
 
 ---
 
