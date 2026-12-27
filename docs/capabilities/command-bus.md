@@ -38,6 +38,7 @@ rabbitmq:
   exchange_type: "topic"
   queue: "arclith.commands"
   routing_key: "commands"
+  message_format: "envelope"
   prefetch: 10
   consumer_name: "arclith-command-worker"
   concurrency: 1
@@ -48,6 +49,12 @@ rabbitmq:
   dead_letter_exchange: "arclith.commands.dlx"
   dead_letter_routing_key: "commands.dead"
 ```
+
+Le format par défaut `envelope` conserve l'enveloppe Arclith. Pour échanger un
+objet JSON métier directement, y compris lorsqu'il possède un champ `payload`,
+sélectionner `message_format: json` avec `--param message_format=json`. Le type
+de commande provient alors du header `command_type` ou de la routing key.
+Producteur et consommateur doivent utiliser le même format.
 
 ## Publier
 

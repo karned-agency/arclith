@@ -48,7 +48,7 @@ arclith-cli capabilities --json
 | [embedding](capabilities/embedding.md) | outbound | `deterministic`, `openai-compatible`, `openai` | calculer des vecteurs texte sans les persister |
 | [vector-store](capabilities/vector-store.md) | outbound | `memory` | indexer et rechercher des projections vectorielles |
 | [observability](capabilities/observability.md) ([OpenTelemetry](capabilities/opentelemetry.md)) | outbound | `langsmith`, `opentelemetry` | traces, métriques, logs et agents |
-| [command-bus](capabilities/command-bus.md) | bidirectional | `rabbitmq` | consommer et publier des commandes |
+| [command-bus](capabilities/command-bus.md) | bidirectional | `rabbitmq` | consommer et publier des commandes en enveloppe Arclith ou JSON direct |
 | [channel](capabilities/channel.md) | bidirectional | `memory`, [`webhook`](capabilities/channel-webhook.md), [`slack`](capabilities/channel-slack.md) | normaliser une conversation, résoudre son identité et dédupliquer les événements |
 | [runtime](capabilities/runtime.md) | runtime | `docker-image` | générer le runtime conteneur |
 

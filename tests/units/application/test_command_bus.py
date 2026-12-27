@@ -22,7 +22,9 @@ class RecordingHandler(CommandHandler):
     def __init__(self) -> None:
         self.calls: list[tuple[Mapping[str, Any], Mapping[str, str]]] = []
 
-    async def handle(self, payload: Mapping[str, Any], headers: Mapping[str, str]) -> None:
+    async def handle(
+        self, payload: Mapping[str, Any], headers: Mapping[str, str]
+    ) -> None:
         self.calls.append((payload, headers))
 
 
@@ -46,7 +48,9 @@ async def test_command_dispatcher_rejects_unknown_command() -> None:
     dispatcher = CommandDispatcher()
 
     with pytest.raises(UnknownCommandError, match="todo.create"):
-        await dispatcher.dispatch(CommandEnvelope(command_type="todo.create", payload={}))
+        await dispatcher.dispatch(
+            CommandEnvelope(command_type="todo.create", payload={})
+        )
 
 
 def test_command_dispatcher_rejects_duplicate_handler() -> None:
@@ -83,9 +87,54 @@ def test_command_message_can_use_header_command_type_for_raw_payload() -> None:
     assert decoded.payload == {"title": "write docs"}
 
 
+def test_json_message_format_preserves_a_nested_payload_without_unwrapping() -> None:
+    envelope = CommandEnvelope(
+        command_type="event.created.v1",
+        payload={"event_type": "event.created.v1", "payload": {"operation": "create"}},
+        headers={"command_type": "event.created.v1"},
+    )
+    body = encode_command_message(envelope, message_format="json")
+    decoded = decode_command_message(
+        body,
+        headers=envelope.headers,
+        fallback_command_type="fallback",
+        message_format="json",
+    )
+    assert decoded == envelope
+    assert body == b'{"event_type":"event.created.v1","payload":{"operation":"create"}}'
+
+
+def test_json_message_format_uses_routing_fallback_without_header() -> None:
+    decoded = decode_command_message(
+        b'{"payload":{"operation":"create"}}',
+        headers={},
+        fallback_command_type="event.created.v1",
+        message_format="json",
+    )
+    assert decoded.command_type == "event.created.v1"
+    assert decoded.payload == {"payload": {"operation": "create"}}
+
+
+def test_json_message_format_rejects_non_object_and_unknown_format() -> None:
+    with pytest.raises(InvalidCommandMessageError, match="objet JSON"):
+        decode_command_message(
+            b"[]", headers={}, fallback_command_type="event", message_format="json"
+        )
+    with pytest.raises(ValueError, match="unsupported"):
+        decode_command_message(
+            b"{}", headers={}, fallback_command_type="event", message_format="invalid"
+        )  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unsupported"):
+        encode_command_message(
+            CommandEnvelope(command_type="event", payload={}), message_format="invalid"
+        )  # type: ignore[arg-type]
+
+
 def test_command_message_rejects_invalid_json_payload() -> None:
     with pytest.raises(InvalidCommandMessageError, match="JSON invalide"):
         decode_command_message(b"{", headers={}, fallback_command_type="todo.create")
 
     with pytest.raises(InvalidCommandMessageError, match="objet JSON"):
-        decode_command_message(b'{"payload": []}', headers={}, fallback_command_type="todo.create")
+        decode_command_message(
+            b'{"payload": []}', headers={}, fallback_command_type="todo.create"
+        )

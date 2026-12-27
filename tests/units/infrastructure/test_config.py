@@ -968,6 +968,13 @@ def test_rabbitmq_command_bus_settings_rejects_empty_names():
         RabbitMQCommandBusSettings(queue=" ")
 
 
+def test_rabbitmq_message_format_defaults_to_envelope_and_rejects_unknown():
+    assert RabbitMQCommandBusSettings().message_format == "envelope"
+    assert RabbitMQCommandBusSettings(message_format="json").message_format == "json"
+    with pytest.raises(ValidationError):
+        RabbitMQCommandBusSettings(message_format="other")
+
+
 def test_mongodb_uri_optional_at_parse_time():
     config = AppConfig.model_validate(
         {

@@ -46,6 +46,7 @@ rabbitmq:
   exchange_type: "topic"
   queue: "arclith.commands"
   routing_key: "commands"
+  message_format: "envelope"
   prefetch: 10
   consumer_name: "arclith-command-worker"
   concurrency: 1
@@ -60,6 +61,20 @@ rabbitmq:
 `prefetch` et `concurrency` sont validés strictement `> 0`. RabbitMQ définit `prefetch=0` comme
 illimité; Arclith le refuse pour éviter qu'un worker accumule un nombre non borné de messages non
 ackés.
+
+`message_format` choisit le format JSON **à la publication et à la réception** :
+
+- `envelope` (défaut) conserve le comportement existant :
+  `{"type": "todo.create", "payload": {"title": "..."}}`.
+- `json` transporte directement le dictionnaire applicatif comme corps JSON,
+  même s'il contient lui-même un champ `payload`. Le type de commande est lu
+  depuis le header `command_type`, ou à défaut depuis la routing key. Le
+  publisher Arclith renseigne ce header automatiquement.
+
+Les producteurs et consommateurs d'une même file doivent utiliser le même
+format ; la sélection est explicite et ne repose pas sur une détection
+heuristique des champs métier. Dans le CLI, utiliser
+`--param message_format=json` pour générer la configuration correspondante.
 
 ## Handler
 

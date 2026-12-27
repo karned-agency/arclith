@@ -298,6 +298,55 @@ async def test_rabbitmq_command_bus_publish_configures_reliable_channel(logger) 
     assert connection.closed is True
 
 
+async def test_rabbitmq_json_format_preserves_full_event_and_nested_payload(
+    logger,
+) -> None:
+    connection = FakeConnection()
+
+    async def connector(_url: str) -> FakeConnection:
+        return connection
+
+    bus = RabbitMQCommandBus(
+        RabbitMQCommandBusSettings(message_format="json"),
+        logger,
+        connector=connector,
+        aio_pika_module=FakeAioPika,
+    )
+    event = {"message_id": "event-1", "payload": {"operation": "create"}}
+    await bus.publish("todo.create", event)
+    channel = connection.channel_instance
+    assert channel is not None
+    published, _ = channel.exchanges["arclith.commands"].published[0]
+    assert json.loads(published.body) == event
+    message = FakeIncomingMessage(published.body, headers=published.headers)
+    handler = RecordingHandler()
+
+    await bus.handle_message(message, CommandDispatcher([handler]))
+
+    assert message.acked
+    assert handler.calls[0][0] == event
+    await bus.close()
+
+
+async def test_rabbitmq_json_format_uses_routing_key_when_type_header_empty(
+    logger,
+) -> None:
+    handler = RecordingHandler()
+    message = FakeIncomingMessage(
+        b'{"payload":{"operation":"create"}}',
+        headers={"command_type": ""},
+        routing_key="todo.create",
+    )
+    bus = RabbitMQCommandBus(
+        RabbitMQCommandBusSettings(message_format="json"),
+        logger,
+        aio_pika_module=FakeAioPika,
+    )
+    await bus.handle_message(message, CommandDispatcher([handler]))
+    assert message.acked
+    assert handler.calls[0][0] == {"payload": {"operation": "create"}}
+
+
 async def test_rabbitmq_command_bus_connect_can_disable_retry_dlx(logger) -> None:
     connection = FakeConnection()
 
