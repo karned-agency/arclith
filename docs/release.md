@@ -126,6 +126,14 @@ Le smoke doit aussi vérifier le refus de l'affectation directe et de
 `model_copy(update={"status": ...})`, puis la transition autorisée
 `draft -> submitted` et le conflit de version du compare-and-swap.
 
+## Release 0.35.0 : messages JSON RabbitMQ
+
+Arclith **0.35.0** et arclith-cli **0.32.0** publient le format RabbitMQ
+`json` optionnel pour les événements métier directs. `envelope` reste le
+format par défaut : les consommateurs existants ne changent pas de contrat.
+Après publication, installer les deux paquets depuis PyPI et vérifier le
+scaffold ainsi que l'échange d'un événement direct contre un broker RabbitMQ.
+
 ## Release 0.34.0 : client HTTP sortant et migration de state-machine
 
 Arclith **0.34.0** et arclith-cli **0.31.0** publient la capacité
