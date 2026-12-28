@@ -210,6 +210,7 @@ class RabbitMQCommandBusSettings(SettingsModel):
     exchange_type: Literal["direct", "topic"] = "topic"
     queue: str = "arclith.commands"
     routing_key: str = "commands"
+    message_format: Literal["envelope", "json"] = "envelope"
     prefetch: int = 10
     consumer_name: str = "arclith-command-worker"
     concurrency: int = 1

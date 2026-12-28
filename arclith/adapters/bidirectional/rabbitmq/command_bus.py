@@ -129,7 +129,8 @@ class RabbitMQCommandBus(CommandPublisher):
                             command_type=command_type,
                             payload=dict(payload),
                             headers=message_headers,
-                        )
+                        ),
+                        message_format=self._settings.message_format,
                     ),
                     content_type="application/json",
                     delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
@@ -150,15 +151,17 @@ class RabbitMQCommandBus(CommandPublisher):
     async def handle_message(self, message: Any, dispatcher: CommandDispatcher) -> None:
         started_at = time.perf_counter()
         headers = self._headers_from_message(message)
-        fallback_command_type = headers.get(
-            "command_type",
-            getattr(message, "routing_key", self._settings.routing_key),
+        fallback_command_type = (
+            headers.get("command_type")
+            or getattr(message, "routing_key", None)
+            or self._settings.routing_key
         )
         try:
             envelope = decode_command_message(
                 message.body,
                 headers=headers,
                 fallback_command_type=fallback_command_type,
+                message_format=self._settings.message_format,
             )
         except InvalidCommandMessageError as exc:
             await message.nack(requeue=False)

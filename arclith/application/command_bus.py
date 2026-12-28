@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from arclith.domain.ports.inbound.command_bus import CommandHandler
 
@@ -48,21 +48,32 @@ class CommandDispatcher:
         if not command_type:
             raise ValueError("handler.command_type est requis")
         if command_type in self._handlers:
-            raise ValueError(f"handler deja enregistre pour command_type={command_type}")
+            raise ValueError(
+                f"handler deja enregistre pour command_type={command_type}"
+            )
         self._handlers[command_type] = handler
 
     async def dispatch(self, envelope: CommandEnvelope) -> None:
         handler = self._handlers.get(envelope.command_type)
         if handler is None:
-            raise UnknownCommandError(f"Aucun handler pour command_type={envelope.command_type}")
+            raise UnknownCommandError(
+                f"Aucun handler pour command_type={envelope.command_type}"
+            )
         await handler.handle(envelope.payload, envelope.headers)
 
 
-def encode_command_message(envelope: CommandEnvelope) -> bytes:
-    body = {
-        "type": envelope.command_type,
-        "payload": dict(envelope.payload),
-    }
+MessageFormat = Literal["envelope", "json"]
+
+
+def encode_command_message(
+    envelope: CommandEnvelope, *, message_format: MessageFormat = "envelope"
+) -> bytes:
+    if message_format == "envelope":
+        body = {"type": envelope.command_type, "payload": dict(envelope.payload)}
+    elif message_format == "json":
+        body = dict(envelope.payload)
+    else:
+        raise ValueError("unsupported command message format")
     return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
@@ -71,20 +82,32 @@ def decode_command_message(
     *,
     headers: Mapping[str, str],
     fallback_command_type: str,
+    message_format: MessageFormat = "envelope",
 ) -> CommandEnvelope:
     try:
         decoded = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise InvalidCommandMessageError("message command-bus JSON invalide") from exc
 
-    if isinstance(decoded, dict) and "payload" in decoded:
+    if message_format == "json":
+        payload = decoded
+        command_type = headers.get("command_type") or fallback_command_type
+    elif message_format != "envelope":
+        raise ValueError("unsupported command message format")
+    elif isinstance(decoded, dict) and "payload" in decoded:
         payload = decoded["payload"]
-        command_type = str(decoded.get("type") or decoded.get("command_type") or fallback_command_type)
+        command_type = str(
+            decoded.get("type") or decoded.get("command_type") or fallback_command_type
+        )
     else:
         payload = decoded
         command_type = headers.get("command_type", fallback_command_type)
 
     if not isinstance(payload, dict):
-        raise InvalidCommandMessageError("message command-bus payload doit etre un objet JSON")
+        raise InvalidCommandMessageError(
+            "message command-bus payload doit etre un objet JSON"
+        )
 
-    return CommandEnvelope(command_type=command_type, payload=payload, headers=dict(headers))
+    return CommandEnvelope(
+        command_type=command_type, payload=payload, headers=dict(headers)
+    )

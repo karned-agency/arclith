@@ -1015,6 +1015,7 @@ def test_add_command_bus_rabbitmq_adapter_merges_command_bus_config(
             "exchange_type": "direct",
             "queue": "commands.queue",
             "routing_key": "commands.route",
+            "message_format": "json",
             "prefetch": "7",
             "consumer_name": "worker-a",
             "concurrency": "2",
@@ -1042,6 +1043,7 @@ def test_add_command_bus_rabbitmq_adapter_merges_command_bus_config(
             "exchange_type": "direct",
             "queue": "commands.queue",
             "routing_key": "commands.route",
+            "message_format": "json",
             "prefetch": 7,
             "consumer_name": "worker-a",
             "concurrency": 2,
@@ -1055,6 +1057,7 @@ def test_add_command_bus_rabbitmq_adapter_merges_command_bus_config(
     }
     assert arclith.config.command_bus.is_enabled("rabbitmq") is True
     assert arclith.config.command_bus.rabbitmq.prefetch == 7
+    assert arclith.config.command_bus.rabbitmq.message_format == "json"
     assert arclith.config.command_bus.rabbitmq.concurrency == 2
     assert "command-bus:" not in (
         project_dir / "config" / "adapters" / "adapters.yaml"
@@ -1080,6 +1083,36 @@ def test_add_command_bus_rabbitmq_adapter_rejects_unbounded_prefetch(
         )
 
     assert not command_bus_path.exists()
+
+
+def test_add_command_bus_rabbitmq_adapter_rejects_unknown_message_format(
+    tmp_path: Path,
+) -> None:
+    project_dir = _minimal_project(tmp_path)
+    with pytest.raises(typer.Exit):
+        add_adapter_cmd(
+            project_dir=project_dir,
+            capability_name="command-bus",
+            adapter="rabbitmq",
+            adapter_params={"message_format": "unknown"},
+            yes=True,
+        )
+    assert not (project_dir / "config" / "command_bus.yaml").exists()
+
+
+def test_add_command_bus_rabbitmq_defaults_to_existing_envelope_format(
+    tmp_path: Path,
+) -> None:
+    project_dir = _minimal_project(tmp_path)
+    add_adapter_cmd(
+        project_dir=project_dir,
+        capability_name="command-bus",
+        adapter="rabbitmq",
+        adapter_params={},
+        yes=True,
+    )
+    config = yaml.safe_load((project_dir / "config" / "command_bus.yaml").read_text())
+    assert config["rabbitmq"]["message_format"] == "envelope"
 
 
 def test_add_memory_channel_generates_loadable_bidirectional_config(

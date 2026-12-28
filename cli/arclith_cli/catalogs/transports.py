@@ -263,6 +263,7 @@ rabbitmq:
   exchange_type: "{exchange_type}"
   queue: "{queue}"
   routing_key: "{routing_key}"
+  message_format: "{message_format}"
   prefetch: {prefetch}
   consumer_name: "{consumer_name}"
   concurrency: {concurrency}
@@ -306,6 +307,13 @@ rabbitmq:
                     kind="string",
                     prompt="Routing key",
                     default="commands",
+                ),
+                ParameterSpec(
+                    name="message_format",
+                    kind="string",
+                    prompt="Format du corps RabbitMQ",
+                    default="envelope",
+                    choices=("envelope", "json"),
                 ),
                 ParameterSpec(
                     name="prefetch",
