@@ -4,6 +4,21 @@
 
 ---
 
+## [0.35.0] — 2026-12-28
+
+### Added
+
+- **Messages JSON RabbitMQ** (#256) — le format `json` opt-in transmet l'objet
+  métier complet ; le format `envelope` historique reste le choix par défaut.
+  Le paramétrage est disponible dans la configuration et le scaffold CLI.
+
+### Changed
+
+- **Versions release** — `arclith` passe à `0.35.0` et `arclith-cli` à
+  `0.32.0`, avec une dépendance minimale sur `arclith>=0.35.0`.
+
+---
+
 ## [0.34.0] — 2026-12-12
 
 ### Added
