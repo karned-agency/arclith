@@ -509,3 +509,62 @@ def test_explicit_context_dependency_cannot_accept_client_identity(project):
     with pytest.raises(ValueError, match="Server context dependency cannot declare"):
         registry.register(router, get_note=object())
     assert router.routes == []
+
+
+def test_explicit_contract_without_context(project):
+    root, runner = project
+    (root / PORT).write_text(
+        MINIMAL_PORT.replace("note_id: UUID", "note_id: UUID\n    count: int")
+    )
+    (root / COMPONENT).write_text(
+        """from uuid import UUID
+from pydantic import BaseModel, ConfigDict
+from notes_demo.domain.ports.inbound.get_note import GetNoteCommand, GetNoteResult
+
+type PathParam_note_id = UUID
+
+class Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    count: int
+
+class Response(BaseModel):
+    label: str
+
+def to_application(payload: Request, *, note_id: UUID) -> GetNoteCommand:
+    return GetNoteCommand(note_id=note_id, count=payload.count)
+
+def present_result(result: GetNoteResult) -> Response:
+    return Response(label=result.title)
+"""
+    )
+    result = _expose(runner, "--contract-module", MODULE, method="POST")
+    assert result.exit_code == 0, result.output
+    contracts = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.get_note")
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+
+    class FakePort:
+        async def execute(self, command):
+            return contracts.GetNoteResult(title=f"count={command.count}")
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    response = TestClient(api).post(f"/v1/notes/{uuid4()}", json={"count": 4})
+    assert response.status_code == 200 and response.json() == {"label": "count=4"}
+
+
+def test_automatic_nested_result_diagnostic_mentions_response(project):
+    root, runner = project
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", "GetNoteResult"))
+    before = snapshot_project_files(root)
+    result = _expose(
+        runner, "--dry-run", path="/v1/orgs/{org_id}/notes/{note_id}", method="POST"
+    )
+    assert result.exit_code != 0
+    assert "response dependencies require an explicit presenter: Item" in " ".join(
+        result.output.split()
+    )
+    assert snapshot_project_files(root) == before

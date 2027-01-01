@@ -16,8 +16,8 @@ from arclith_cli.binding_composition import (
 )
 from arclith_cli.binding_explicit import render_explicit_binding
 from arclith_cli.binding_entry import (
-    BindingContainer as BindingContainer,
-    BindingRequest as BindingRequest,
+    BindingContainer,
+    BindingRequest,
     reject_contract_drift,
     resolve_binding_entry,
 )
@@ -32,6 +32,18 @@ from arclith_cli.binding_rendering import (
 )
 from arclith_cli.http_paths import http_path_parameters, http_route_shape
 from arclith_cli.project_paths import ProjectPaths, detect_project_paths
+
+__all__ = [
+    "BindingBatchPlan",
+    "BindingContainer",
+    "BindingPlan",
+    "BindingRequest",
+    "TRANSPORTS",
+    "apply_binding",
+    "binding_recipe_args",
+    "plan_binding",
+    "plan_bindings",
+]
 
 TRANSPORTS = ("fastapi", "fastmcp", "langgraph", "rabbitmq")
 

@@ -39,12 +39,21 @@ def render_explicit_binding(entry: dict) -> str:
     call = ", ".join(["_payload", *arguments])
     definition = "async def" if metadata["asynchronous"] else "def"
     await_call = "await " if metadata["asynchronous"] else ""
+    fastapi_imports = ["APIRouter"]
+    if query:
+        fastapi_imports.append("Query as _Query")
+    if context is not None:
+        fastapi_imports.append("Depends as _Depends")
     return "\n".join(
         [
             '"""Developer-owned FastAPI binding around an explicit transport contract."""',
             "",
-            "from typing import Annotated as _Annotated",
-            "from fastapi import APIRouter, Depends as _Depends, Query as _Query",
+            *(
+                ["from typing import Annotated as _Annotated"]
+                if query or context
+                else []
+            ),
+            f"from fastapi import {', '.join(fastapi_imports)}",
             *(
                 [
                     "from fastapi import Request as _HTTPRequest, HTTPException as _HTTPException",
@@ -57,8 +66,8 @@ def render_explicit_binding(entry: dict) -> str:
                 if context is not None
                 else []
             ),
-            "from fastapi.exceptions import RequestValidationError",
-            "from pydantic import AliasChoices, AliasPath, ValidationError",
+            "from fastapi.exceptions import RequestValidationError as _RequestValidationError",
+            "from pydantic import AliasChoices, AliasPath, ValidationError as _ValidationError",
             f"from {entry['port_module']} import {entry['port']} as _Port",
             f"from {metadata['component']} import (",
             *imports,
@@ -71,7 +80,7 @@ def render_explicit_binding(entry: dict) -> str:
             f"    reserved = {disallowed!r}",
             "    for name, field in _Request.model_fields.items():",
             "        alias = field.validation_alias",
-            "        aliases = [[alias]] if isinstance(alias, str) else []",
+            "        aliases: list[list[str | int]] = [[alias]] if isinstance(alias, str) else []",
             "        if isinstance(alias, AliasChoices):",
             "            aliases = alias.convert_to_aliases()",
             "        elif isinstance(alias, AliasPath):",
@@ -90,6 +99,7 @@ def render_explicit_binding(entry: dict) -> str:
                 if context is not None
                 else []
             ),
+            "    _port = use_case",
             "",
             f"    {definition} {entry['usecase']}({', '.join(signature)}) -> _Response:",
             *(
@@ -102,9 +112,9 @@ def render_explicit_binding(entry: dict) -> str:
             ),
             "        try:",
             f"            _command = _to_application({call})",
-            f"            _result = {await_call}use_case.execute(_command)",
-            "        except ValidationError as exc:",
-            "            raise RequestValidationError(exc.errors()) from exc",
+            f"            _result = {await_call}_port.execute(_command)",
+            "        except _ValidationError as exc:",
+            "            raise _RequestValidationError(exc.errors()) from exc",
             "        return _present_result(_result)",
             "",
             "    router.add_api_route(",

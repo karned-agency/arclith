@@ -54,8 +54,8 @@ def expose_usecase_command(
         "method": method,
         "status_code": status_code,
         "command_type": command_type,
-        "contract_module": contract_module,
-        "context_field": context_field,
+        **({"contract_module": contract_module} if contract_module is not None else {}),
+        **({"context_field": context_field} if context_field is not None else {}),
     }
     try:
         plan = plan_binding(root, **args)
