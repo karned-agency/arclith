@@ -6,15 +6,19 @@ import keyword
 from dataclasses import dataclass
 from pathlib import Path
 
-from arclith_cli.binding_annotations import BindingAnnotationReferences
+from arclith_cli.binding_annotations import model_annotation_references
 from arclith_cli.binding_imports import request_imports
+from arclith_cli.binding_request_fields import (
+    declared_fields,
+    inspect_declared_fields,
+    inspect_inherited_fields,
+)
 from arclith_cli.entity_contract_ast import (
     field_dependencies,
     qualify_class_dependencies,
 )
 from arclith_cli.import_origins import (
     absolute_import,
-    pydantic_base_model_references,
     pydantic_field_references,
 )
 from arclith_cli.project_paths import ProjectPaths
@@ -86,17 +90,25 @@ def inspect_usecase(
     method = _execute_method(port)
     request = _request_model(paths, tree, module, method, explicit=explicit)
     result = _annotation(method.returns)
-    fields = _request_fields(request)
-    annotations = _binding_annotations(
+    fields = declared_fields(request)
+    annotations = model_annotation_references(
         paths,
         tree,
         module,
         before_line=request.lineno,
     )
+    inspected_fields = (
+        inspect_inherited_fields(paths, tree, module, request)
+        if explicit
+        else inspect_declared_fields(request, annotations)
+    )
     request_fields = tuple(
-        (field.target.id, ast.unparse(_annotation(field.annotation)))
-        for field in fields
-        if isinstance(field.target, ast.Name)
+        (field.name, ast.unparse(field.annotation)) for field in inspected_fields
+    )
+    path_types = tuple(
+        (field.name, path_type)
+        for field in inspected_fields
+        if (path_type := field.references.path_type(field.annotation)) is not None
     )
     response_fields, response_imports = (), ()
     if not explicit:
@@ -134,18 +146,8 @@ def inspect_usecase(
         pydantic_field_names=pydantic_field_names,
         pydantic_module_names=pydantic_module_names,
         request_fields=request_fields,
-        path_compatible_fields=tuple(
-            field.target.id
-            for field in fields
-            if isinstance(field.target, ast.Name)
-            and annotations.path_compatible(field.annotation)
-        ),
-        path_types=tuple(
-            (field.target.id, annotations.path_type(field.annotation))
-            for field in fields
-            if isinstance(field.target, ast.Name)
-            and annotations.path_compatible(field.annotation)
-        ),
+        path_compatible_fields=tuple(name for name, _ in path_types),
+        path_types=path_types,
         result=ast.unparse(result),
         result_names=tuple(sorted(_loaded_names(result) - set(dir(builtins)))),
         response_fields=response_fields,
@@ -157,7 +159,8 @@ def inspect_usecase(
         requires_container=requires_container,
         asynchronous=isinstance(method, ast.AsyncFunctionDef),
         query_compatible=all(
-            annotations.query_compatible(field.annotation) for field in fields
+            field.references.query_compatible(field.annotation)
+            for field in inspected_fields
         ),
     )
 
@@ -195,7 +198,7 @@ def _response_contract(
     entity_model = any(
         ast.unparse(base).split(".")[-1] == "Entity" for base in model.bases
     )
-    annotations = _binding_annotations(
+    annotations = model_annotation_references(
         paths,
         model_tree,
         model_module,
@@ -207,7 +210,7 @@ def _response_contract(
         raise ValueError("Automatic binding requires a Pydantic result model")
     fields = qualify_class_dependencies(
         model,
-        tuple(_request_fields(model)),
+        tuple(declared_fields(model)),
         result.id,
         annotations.typing.kind,
     )
@@ -435,40 +438,17 @@ def _request_model(
     if len(requests) != 1 or not requests[0].name.endswith(("Command", "Query")):
         raise ValueError("Declare the Command or Query model beside the inbound port")
     request = requests[0]
-    annotations = _binding_annotations(
-        paths,
-        tree,
-        module,
-        before_line=request.lineno,
+    if explicit:
+        return request
+    annotations = model_annotation_references(
+        paths, tree, module, before_line=request.lineno
     )
-    if not explicit:
-        if len(request.bases) != 1 or not annotations.is_pydantic_base_model(
-            request.bases[0]
-        ):
-            raise ValueError("Automatic binding requires a direct BaseModel request")
-        _validate_declarative_request(request)
+    if len(request.bases) != 1 or not annotations.is_pydantic_base_model(
+        request.bases[0]
+    ):
+        raise ValueError("Automatic binding requires a direct BaseModel request")
+    _validate_declarative_request(request)
     return request
-
-
-def _binding_annotations(
-    paths: ProjectPaths,
-    tree: ast.Module,
-    module: str,
-    *,
-    before_line: int,
-) -> BindingAnnotationReferences:
-    base_names, pydantic_modules = pydantic_base_model_references(
-        paths,
-        tree,
-        module,
-        before_line=before_line,
-    )
-    return BindingAnnotationReferences.from_tree(
-        tree,
-        pydantic_base_names=base_names,
-        pydantic_modules=pydantic_modules,
-        before_line=before_line,
-    )
 
 
 def _annotation(node: ast.expr | None) -> ast.expr:
@@ -485,17 +465,6 @@ def _loaded_names(node: ast.AST) -> set[str]:
         for item in ast.walk(node)
         if isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load)
     }
-
-
-def _request_fields(request: ast.ClassDef) -> list[ast.AnnAssign]:
-    fields = [item for item in request.body if isinstance(item, ast.AnnAssign)]
-    return [
-        item
-        for item in fields
-        if isinstance(item.target, ast.Name)
-        and not item.target.id.startswith("_")
-        and item.target.id != "model_config"
-    ]
 
 
 def _used_names(request: ast.ClassDef, fields: list[ast.AnnAssign]) -> set[str]:

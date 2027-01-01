@@ -568,3 +568,284 @@ def test_automatic_nested_result_diagnostic_mentions_response(project):
         result.output.split()
     )
     assert snapshot_project_files(root) == before
+
+
+def _simple_component(
+    port_name: str, class_name: str, path_type: str, *, extra_import: str = ""
+) -> str:
+    return f"""from uuid import UUID
+{extra_import}
+from pydantic import BaseModel, ConfigDict
+from {PACKAGE}.domain.ports.inbound.{port_name} import {class_name}Command, {class_name}Result
+
+type PathParam_note_id = {path_type}
+
+class Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+class Response(BaseModel):
+    title: str
+
+def to_application(payload: Request, *, note_id: {path_type}) -> {class_name}Command:
+    return {class_name}Command(note_id=note_id)
+
+def present_result(result: {class_name}Result) -> Response:
+    return Response(title=result.title)
+"""
+
+
+def test_literal_component_validation_and_drift(project, tmp_path):
+    root, runner = project
+    literal_port = MINIMAL_PORT.replace(
+        "from typing import Protocol", "from typing import Literal, Protocol"
+    ).replace("note_id: UUID", "note_id: Literal['open', 'closed']")
+    (root / PORT).write_text(literal_port)
+    component = _simple_component(
+        "get_note",
+        "GetNote",
+        "Literal['pending']",
+        extra_import="from typing import Literal",
+    )
+    (root / COMPONENT).write_text(component)
+    options = ["--contract-module", MODULE]
+    before = snapshot_project_files(root)
+    result = _expose(runner, *options, "--dry-run", method="POST")
+    assert result.exit_code != 0
+    assert "Literal['closed','open']" in result.output
+    assert snapshot_project_files(root) == before
+
+    component = component.replace("Literal['pending']", "Literal['closed', 'open']")
+    (root / COMPONENT).write_text(component)
+    result = _expose(runner, *options, method="POST")
+    assert result.exit_code == 0, result.output
+    metadata = (
+        load_recipe(root / "arclith.recipe.yaml")
+        .steps[-1]
+        .args["saved_entry"]["http_contract"]
+    )
+    assert metadata["path_parameters"] == [
+        {"name": "note_id", "type": "Literal['closed','open']"}
+    ]
+    target = tmp_path / "literal-replayed"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)
+
+    contracts = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.get_note")
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+
+    class FakePort:
+        async def execute(self, command):
+            return contracts.GetNoteResult(title=command.note_id)
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    client = TestClient(api)
+    assert client.post("/v1/notes/open", json={}).json() == {"title": "open"}
+    assert client.post("/v1/notes/pending", json={}).status_code == 422
+
+    (root / PORT).write_text(literal_port.replace("'open', 'closed'", "'pending'"))
+    (root / COMPONENT).write_text(component.replace("'closed', 'open'", "'pending'"))
+    before = snapshot_project_files(root)
+    result = _expose(runner, *options, method="POST")
+    assert result.exit_code != 0 and "HTTP path contract changed" in " ".join(
+        result.output.split()
+    )
+    assert snapshot_project_files(root) == before
+
+
+@pytest.mark.parametrize("imported", [False, True])
+def test_explicit_inherited_path_and_context_fields(project, imported):
+    root, runner = project
+    port = RICH_PORT.replace("RETURN_TYPE", "GetNoteResult")
+    old = """class GetNoteCommand(BaseModel):
+    org_id: UUID
+    note_id: UUID
+    count: int
+    actor: Actor"""
+    inherited = """class BaseActorCommand(BaseModel):
+    actor: Actor
+
+class BaseNoteCommand(BaseActorCommand):
+    org_id: UUID
+    note_id: UUID
+
+class GetNoteCommand(BaseNoteCommand):
+    count: int"""
+    if imported:
+        shared = PORT.with_name("shared_commands.py")
+        (root / shared).write_text(
+            "from uuid import UUID as Identifier\nfrom pydantic import BaseModel\n"
+            "class Actor(BaseModel):\n    subject: str\n\n"
+            "class BaseActorCommand(BaseModel):\n    actor: Actor\n\n"
+            "class BaseNoteCommand(BaseActorCommand):\n    org_id: Identifier\n    note_id: Identifier\n"
+        )
+        port = port.replace(
+            "class Actor(BaseModel):\n    subject: str",
+            "from .shared_commands import Actor, BaseNoteCommand as Parent",
+        )
+        inherited = "class GetNoteCommand(Parent):\n    count: int"
+    (root / PORT).write_text(port.replace(old, inherited))
+    component = (
+        EXPLICIT_COMPONENT.replace("RESPONSE_TYPE", "NoteResponse")
+        .replace("RESULT_TYPE", "GetNoteResult")
+        .replace(
+            "PRESENTATION", "NoteResponse(item=ItemResponse(label=result.item.title))"
+        )
+    )
+    (root / COMPONENT).write_text(component)
+    path = "/v1/orgs/{org_id}/notes/{note_id}"
+    options = ["--contract-module", MODULE, "--context-field", "actor"]
+    result = _expose(runner, *options, path=path, method="POST")
+    assert result.exit_code == 0, result.output
+    metadata = (
+        load_recipe(root / "arclith.recipe.yaml")
+        .steps[-1]
+        .args["saved_entry"]["http_contract"]
+    )
+    assert metadata["path_parameters"] == [
+        {"name": "org_id", "type": "uuid.UUID"},
+        {"name": "note_id", "type": "uuid.UUID"},
+    ]
+    assert metadata["context_field"] == "actor"
+    schema = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.get_note")
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+    received = []
+
+    class FakePort:
+        async def execute(self, command):
+            received.append(command)
+            return schema.GetNoteResult(item=schema.Item(title="inherited"))
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    org_id, note_id = uuid4(), uuid4()
+    operation = api.openapi()["paths"][path]["post"]
+    assert {param["name"] for param in operation["parameters"]} == {"org_id", "note_id"}
+    response = TestClient(api).post(
+        f"/v1/orgs/{org_id}/notes/{note_id}",
+        json={"count": 2},
+        headers={"Authorization": "Bearer valid-test-token"},
+    )
+    assert response.status_code == 200 and response.json() == {
+        "item": {"label": "inherited"}
+    }
+    assert received[0].actor.subject == "verified-server-actor"
+    assert received[0].note_id == note_id
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize(
+    ("usecase", "class_name"), [("router", "Router"), ("use_case", "UseCase")]
+)
+def test_route_name_does_not_shadow_registration_locals(
+    project, explicit, usecase, class_name
+):
+    root, runner = project
+    port = PORT.with_name(f"{usecase}.py")
+    (root / port).write_text(MINIMAL_PORT.replace("GetNote", class_name))
+    args = [
+        "expose-usecase",
+        usecase,
+        "--via",
+        "fastapi",
+        "--feature",
+        "notes",
+        "--method",
+        "POST",
+        "--path",
+        "/v1/notes/{note_id}",
+    ]
+    if explicit:
+        (root / COMPONENT).write_text(_simple_component(usecase, class_name, "UUID"))
+        args.extend(("--contract-module", MODULE))
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    contracts = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.{usecase}")
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+
+    class FakePort:
+        async def execute(self, command):
+            result_type = getattr(contracts, f"{class_name}Result")
+            return result_type(title=str(command.note_id))
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, **{usecase: FakePort()})
+    api.include_router(router)
+    note_id = uuid4()
+    path = f"/v1/notes/{note_id}"
+    assert api.url_path_for(usecase, note_id=str(note_id)) == path
+    assert (
+        api.openapi()["paths"]["/v1/notes/{note_id}"]["post"]["operationId"] == usecase
+    )
+    response = TestClient(api).post(path, json={})
+    assert response.status_code == 200 and response.json() == {"title": str(note_id)}
+
+
+def test_inherited_field_precedence_matches_pydantic(project):
+    root, runner = project
+    port = MINIMAL_PORT.replace(
+        "class GetNoteCommand(BaseModel):\n    note_id: UUID",
+        """class Left(BaseModel):
+    note_id: UUID
+
+class Right(BaseModel):
+    note_id: int
+
+class GetNoteCommand(Left, Right):
+    pass""",
+    )
+    (root / PORT).write_text(port)
+    (root / COMPONENT).write_text(_simple_component("get_note", "GetNote", "UUID"))
+    result = _expose(runner, "--contract-module", MODULE, method="POST")
+    assert result.exit_code == 0, result.output
+    metadata = (
+        load_recipe(root / "arclith.recipe.yaml")
+        .steps[-1]
+        .args["saved_entry"]["http_contract"]
+    )
+    model = importlib.import_module(
+        f"{PACKAGE}.domain.ports.inbound.get_note"
+    ).GetNoteCommand
+    assert metadata["path_parameters"] == [{"name": "note_id", "type": "uuid.UUID"}]
+    assert model.model_fields["note_id"].annotation.__name__ == "UUID"
+
+
+def test_subclass_override_of_inherited_path_type_is_validated(project):
+    root, runner = project
+    (root / PORT).write_text(
+        MINIMAL_PORT.replace(
+            "class GetNoteCommand(BaseModel):\n    note_id: UUID",
+            """class BaseCommand(BaseModel):
+    note_id: UUID
+
+class GetNoteCommand(BaseCommand):
+    note_id: int""",
+        )
+    )
+    component = _simple_component("get_note", "GetNote", "UUID")
+    (root / COMPONENT).write_text(component)
+    result = _expose(runner, "--contract-module", MODULE, method="POST")
+    assert result.exit_code != 0 and "must have path type int" in " ".join(
+        result.output.split()
+    )
+    (root / COMPONENT).write_text(_simple_component("get_note", "GetNote", "int"))
+    result = _expose(runner, "--contract-module", MODULE, method="POST")
+    assert result.exit_code == 0, result.output
+    metadata = (
+        load_recipe(root / "arclith.recipe.yaml")
+        .steps[-1]
+        .args["saved_entry"]["http_contract"]
+    )
+    assert metadata["path_parameters"] == [{"name": "note_id", "type": "int"}]

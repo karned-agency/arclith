@@ -240,6 +240,9 @@ def _fastapi(
         else ""
     )
     definition = "async def" if contract.asynchronous else "def"
+    handler_name = (
+        "_endpoint" if contract.name in {"router", "use_case"} else contract.name
+    )
     route_path = options.http_path.removeprefix("/v1")
     path_aliases = _path_aliases(contract, path_parameters)
     parameters = [
@@ -277,15 +280,20 @@ def _fastapi(
         "",
         "",
         f"def register(router: APIRouter, use_case: {contract.port}) -> None:",
-        f"    {definition} {contract.name}({signature}) -> {contract.transport_response}:",
+        f"    {definition} {handler_name}({signature}) -> {contract.transport_response}:",
         *function_lines,
         "",
         "    router.add_api_route(",
         f"        {json.dumps(route_path)},",
-        f"        {contract.name},",
+        f"        {handler_name},",
         f"        methods=[{json.dumps(options.method)}],",
         f"        response_model={contract.transport_response},",
         f"        status_code={options.status_code},",
+        *(
+            [f"        name={json.dumps(contract.name)},"]
+            if handler_name != contract.name
+            else []
+        ),
         f"        operation_id={json.dumps(options.public_name)},",
         f"        responses={responses!r},",
         "    )",

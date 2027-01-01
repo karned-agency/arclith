@@ -2,12 +2,16 @@
 
 import ast
 import keyword
-import re
 
 from arclith_cli.binding_annotations import BindingAnnotationReferences
 from arclith_cli.binding_contract import UseCaseContract
+from arclith_cli.binding_path_types import valid_saved_path_type
 from arclith_cli.http_paths import http_path_parameters
-from arclith_cli.module_bindings import module_bindings_before, node_line_or_module_end
+from arclith_cli.binding_imports import bound_statement_before
+from arclith_cli.module_bindings import (
+    module_bindings_before,
+    node_line_or_module_end,
+)
 from arclith_cli.project_paths import ProjectPaths
 from arclith_cli.scaffold_templates import (
     render_entity_inbound_port_template,
@@ -15,9 +19,6 @@ from arclith_cli.scaffold_templates import (
 )
 
 _VERSION = 1
-_SCALAR = r"(?:str|int|float|bool|bytes|None|uuid\.UUID|datetime\.(?:date|datetime|time|timedelta)|decimal\.Decimal)"
-_LITERAL = r"Literal\[(?:str|int|float|bool)(?:,(?:str|int|float|bool))*\]"
-_PATH_TYPE = re.compile(rf"(?:{_SCALAR}|{_LITERAL})(?:\|(?:{_SCALAR}|{_LITERAL}))*")
 
 
 def describe_http_contract(
@@ -62,26 +63,11 @@ def validate_http_contract(metadata: object, path: str, adapter_import: str) -> 
             "FastAPI binding contract path parameters do not match the route"
         )
     for field, name in zip(fields, parameters, strict=True):
-        if (
-            not isinstance(field, dict)
-            or set(field) != {"name", "type"}
-            or field["name"] != name
-            or not isinstance(field["type"], str)
-            or not _PATH_TYPE.fullmatch(field["type"])
-            or all(member == "None" for member in field["type"].split("|"))
-        ):
-            raise ValueError(f"Invalid FastAPI binding contract path field {name!r}")
+        _validate_path_field(field, name)
     component = metadata["component"]
     context = metadata["context_field"]
-    if component is not None:
-        if (
-            not isinstance(component, str)
-            or not component.startswith(adapter_import + ".")
-            or any(not _public_name(part) for part in component.split("."))
-        ):
-            raise ValueError(
-                "Explicit contract module must belong to the FastAPI adapter"
-            )
+    if component is not None and not _project_component_name(component, adapter_import):
+        raise ValueError("Explicit contract module must belong to the FastAPI adapter")
     if context is not None and (
         component is None
         or not _public_name(context)
@@ -89,6 +75,24 @@ def validate_http_contract(metadata: object, path: str, adapter_import: str) -> 
         or context == "payload"
     ):
         raise ValueError("Invalid FastAPI binding contract server context field")
+
+
+def _validate_path_field(field: object, name: str) -> None:
+    if (
+        not isinstance(field, dict)
+        or set(field) != {"name", "type"}
+        or field["name"] != name
+        or not valid_saved_path_type(field["type"])
+    ):
+        raise ValueError(f"Invalid FastAPI binding contract path field {name!r}")
+
+
+def _project_component_name(component: object, adapter_import: str) -> bool:
+    return (
+        isinstance(component, str)
+        and component.startswith(adapter_import + ".")
+        and all(_public_name(part) for part in component.split("."))
+    )
 
 
 def _public_name(value: object) -> bool:
@@ -127,28 +131,17 @@ def validate_component(paths: ProjectPaths, metadata: dict) -> None:
 
 def _validate_path_alias(tree: ast.Module, field: dict, module: str) -> None:
     name = f"PathParam_{field['name']}"
-    references = BindingAnnotationReferences.from_tree(tree)
-    value = ast.Name(id=name, ctx=ast.Load())
-    for statement in reversed(tree.body):
-        if isinstance(statement, ast.TypeAlias) and statement.name.id == name:
-            value = statement.value
-            references = BindingAnnotationReferences.from_tree(
-                tree, before_line=statement.lineno
-            )
-            break
-        if isinstance(statement, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == name
-            for target in statement.targets
-        ):
-            value = statement.value
-            references = BindingAnnotationReferences.from_tree(
-                tree, before_line=statement.lineno
-            )
-            break
+    statement = bound_statement_before(tree, name, node_line_or_module_end(tree, tree))
+    value: ast.expr = ast.Name(id=name, ctx=ast.Load())
+    before_line = None
     if (
-        not references.path_compatible(value)
-        or references.path_type(value) != field["type"]
+        isinstance(statement, (ast.Assign, ast.AnnAssign, ast.TypeAlias))
+        and statement.value is not None
     ):
+        value = statement.value
+        before_line = statement.lineno - 1
+    references = BindingAnnotationReferences.from_tree(tree, before_line=before_line)
+    if references.path_type(value) != field["type"]:
         raise ValueError(
             f"Explicit contract {module}: {name} must have path type {field['type']}"
         )

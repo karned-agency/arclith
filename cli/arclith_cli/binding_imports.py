@@ -3,7 +3,11 @@
 import ast
 import builtins
 
-from arclith_cli.module_bindings import module_bindings_before
+from arclith_cli.module_bindings import (
+    _binding_events,
+    _direct_statement_bound_names,
+    module_bindings_before,
+)
 from arclith_cli.import_origins import absolute_import
 
 
@@ -149,3 +153,19 @@ def _type_alias_dependencies(node: ast.TypeAlias) -> set[str]:
         and isinstance(candidate.ctx, ast.Load)
         and candidate.id not in local
     }
+
+
+def bound_statement_before(
+    tree: ast.Module, name: str, before_line: int
+) -> ast.stmt | None:
+    """Find the latest statically known statement binding a module name.
+
+    Keep binding-specific lookup here because module_bindings source is part
+    of the historical state-machine blueprint digest.
+    """
+    for _, _, event in reversed(_binding_events(tree, before_line)):
+        if event == name:
+            return None
+        if isinstance(event, ast.stmt) and name in _direct_statement_bound_names(event):
+            return event
+    return None

@@ -1,33 +1,133 @@
 """Render FastAPI wiring around a developer-owned explicit transport contract."""
 
+from textwrap import dedent, indent
+
 from arclith_cli.binding_rendering import BindingOptions
 from arclith_cli.http_paths import http_path_parameters
 
 
 def render_explicit_binding(entry: dict) -> str:
-    """The CLI owns the wiring decisions; application conversions stay in the component."""
+    """Compose readable imports, validators and registration for one explicit route."""
     options = BindingOptions(**entry["options"])
     metadata = entry["http_contract"]
     names = http_path_parameters(options.http_path)
     context = metadata["context_field"]
     query = options.method in {"GET", "DELETE"}
-    imports = [
+    sections = [
+        _render_imports(entry, names, context, query),
+        _render_request_validation(names, context),
+    ]
+    if context is not None:
+        sections.append(_render_context_validation(options, context))
+    sections.append(_render_registration(entry, options, names, context, query))
+    return "\n\n\n".join(sections) + "\n"
+
+
+def _render_imports(
+    entry: dict,
+    names: tuple[str, ...],
+    context: str | None,
+    query: bool,
+) -> str:
+    fastapi_imports = ["APIRouter"]
+    component_imports = [
         "    Request as _Request,",
         "    Response as _Response,",
         "    to_application as _to_application,",
         "    present_result as _present_result,",
         *(f"    PathParam_{name} as _PathParam_{name}," for name in names),
     ]
-    signature = [f"{name}: _PathParam_{name}" for name in names]
-    payload = "_Annotated[_Request, _Query()]" if query else "_Request"
-    signature.append(f"_payload: {payload}")
-    arguments = [f"{name}={name}" for name in names]
+    if query:
+        fastapi_imports.append("Query as _Query")
     if context is not None:
-        imports.extend(("    Context as _Context,", "    get_context as _get_context,"))
-        signature.append("_context: _Annotated[_Context, _Depends(_get_context)]")
-        signature.append("_http_request: _HTTPRequest")
-        arguments.append(f"{context}=_context")
-    disallowed = (*names, *((context,) if context else ()))
+        fastapi_imports.append("Depends as _Depends")
+        component_imports.extend(
+            ("    Context as _Context,", "    get_context as _get_context,")
+        )
+    lines = [
+        '"""Developer-owned FastAPI binding around an explicit transport contract."""',
+        "",
+    ]
+    if query or context is not None:
+        lines.append("from typing import Annotated as _Annotated")
+    lines.append(f"from fastapi import {', '.join(fastapi_imports)}")
+    if context is not None:
+        lines.extend(
+            [
+                "from fastapi import Request as _HTTPRequest, HTTPException as _HTTPException",
+                "from fastapi.dependencies.utils import (",
+                "    get_dependant as _get_dependant,",
+                "    get_flat_dependant as _flatten_dependency,",
+                "    get_flat_params as _dependency_parameters,",
+                ")",
+            ]
+        )
+    lines.extend(
+        [
+            "from fastapi.exceptions import RequestValidationError as _RequestValidationError",
+            "from pydantic import AliasChoices, AliasPath, ValidationError as _ValidationError",
+            f"from {entry['port_module']} import {entry['port']} as _Port",
+            f"from {entry['http_contract']['component']} import (",
+            *component_imports,
+            ")",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _render_request_validation(names: tuple[str, ...], context: str | None) -> str:
+    reserved = (*names, context) if context is not None else names
+    return dedent(f"""
+        def _alias_names(alias: str | AliasChoices | AliasPath | None) -> set[str | int]:
+            if isinstance(alias, str):
+                return {{alias}}
+            if isinstance(alias, AliasChoices):
+                return {{parts[0] for parts in alias.convert_to_aliases()}}
+            if isinstance(alias, AliasPath):
+                return {{alias.path[0]}}
+            return set()
+
+
+        def _validate_request() -> None:
+            if _Request.model_config.get("extra") != "forbid":
+                raise ValueError("Explicit transport Request must forbid extra fields")
+            reserved = {reserved!r}
+            for name, field in _Request.model_fields.items():
+                aliases = _alias_names(field.validation_alias)
+                if name in reserved or aliases.intersection(reserved):
+                    raise ValueError(f"Explicit Request contains a path or context field: {{name}}")
+    """).strip()
+
+
+def _render_context_validation(options: BindingOptions, context: str) -> str:
+    return dedent(f"""
+        def _validate_context() -> None:
+            dependency = _get_dependant(path={options.http_path!r}, call=_get_context)
+            parameters = _dependency_parameters(dependency)
+            accepts_context = any({context!r} in (field.name, field.alias) for field in parameters)
+            if _flatten_dependency(dependency).body_params or accepts_context:
+                raise ValueError("Server context dependency cannot declare a body or client context field")
+    """).strip()
+
+
+def _render_registration(
+    entry: dict,
+    options: BindingOptions,
+    names: tuple[str, ...],
+    context: str | None,
+    query: bool,
+) -> str:
+    lines = [
+        "def register(router: APIRouter, use_case: _Port) -> None:",
+        "    _validate_request()",
+    ]
+    if context is not None:
+        lines.append("    _validate_context()")
+    lines.append("")
+    handler = _render_handler(
+        names, context, query, entry["http_contract"]["asynchronous"]
+    )
+    lines.extend([indent(handler, "    "), ""])
     responses = {422: {"description": "Invalid request"}}
     if context is not None:
         responses.update(
@@ -36,96 +136,59 @@ def render_explicit_binding(entry: dict) -> str:
                 403: {"description": "Access denied"},
             }
         )
-    call = ", ".join(["_payload", *arguments])
-    definition = "async def" if metadata["asynchronous"] else "def"
-    await_call = "await " if metadata["asynchronous"] else ""
-    fastapi_imports = ["APIRouter"]
-    if query:
-        fastapi_imports.append("Query as _Query")
-    if context is not None:
-        fastapi_imports.append("Depends as _Depends")
-    return "\n".join(
+    lines.extend(
         [
-            '"""Developer-owned FastAPI binding around an explicit transport contract."""',
-            "",
-            *(
-                ["from typing import Annotated as _Annotated"]
-                if query or context
-                else []
-            ),
-            f"from fastapi import {', '.join(fastapi_imports)}",
-            *(
-                [
-                    "from fastapi import Request as _HTTPRequest, HTTPException as _HTTPException",
-                    "from fastapi.dependencies.utils import (",
-                    "    get_dependant as _get_dependant,",
-                    "    get_flat_dependant as _flatten_dependency,",
-                    "    get_flat_params as _dependency_parameters,",
-                    ")",
-                ]
-                if context is not None
-                else []
-            ),
-            "from fastapi.exceptions import RequestValidationError as _RequestValidationError",
-            "from pydantic import AliasChoices, AliasPath, ValidationError as _ValidationError",
-            f"from {entry['port_module']} import {entry['port']} as _Port",
-            f"from {metadata['component']} import (",
-            *imports,
-            ")",
-            "",
-            "",
-            "def register(router: APIRouter, use_case: _Port) -> None:",
-            '    if _Request.model_config.get("extra") != "forbid":',
-            '        raise ValueError("Explicit transport Request must forbid extra fields")',
-            f"    reserved = {disallowed!r}",
-            "    for name, field in _Request.model_fields.items():",
-            "        alias = field.validation_alias",
-            "        aliases: list[list[str | int]] = [[alias]] if isinstance(alias, str) else []",
-            "        if isinstance(alias, AliasChoices):",
-            "            aliases = alias.convert_to_aliases()",
-            "        elif isinstance(alias, AliasPath):",
-            "            aliases = [alias.convert_to_aliases()]",
-            "        if name in reserved or any(parts[0] in reserved for parts in aliases):",
-            '            raise ValueError(f"Explicit Request contains a path or context field: {name}")',
-            *(
-                [
-                    f"    dependency = _get_dependant(path={options.http_path!r}, call=_get_context)",
-                    "    if _flatten_dependency(dependency).body_params or any(",
-                    f"        {context!r} in (field.name, field.alias)",
-                    "        for field in _dependency_parameters(dependency)",
-                    "    ):",
-                    '        raise ValueError("Server context dependency cannot declare a body or client context field")',
-                ]
-                if context is not None
-                else []
-            ),
-            "    _port = use_case",
-            "",
-            f"    {definition} {entry['usecase']}({', '.join(signature)}) -> _Response:",
-            *(
-                [
-                    f"        if {context!r} in _http_request.query_params:",
-                    '            raise _HTTPException(status_code=422, detail="Server context cannot be supplied by the client")',
-                ]
-                if context is not None
-                else []
-            ),
-            "        try:",
-            f"            _command = _to_application({call})",
-            f"            _result = {await_call}_port.execute(_command)",
-            "        except _ValidationError as exc:",
-            "            raise _RequestValidationError(exc.errors()) from exc",
-            "        return _present_result(_result)",
-            "",
             "    router.add_api_route(",
             f"        {options.http_path.removeprefix('/v1')!r},",
-            f"        {entry['usecase']},",
+            "        _endpoint,",
             f"        methods=[{options.method!r}],",
             "        response_model=_Response,",
             f"        status_code={options.status_code},",
+            f"        name={entry['usecase']!r},",
             f"        operation_id={options.public_name!r},",
             f"        responses={responses!r},",
             "    )",
-            "",
         ]
     )
+    return "\n".join(lines)
+
+
+def _render_handler(
+    names: tuple[str, ...],
+    context: str | None,
+    query: bool,
+    asynchronous: bool,
+) -> str:
+    payload = "_Annotated[_Request, _Query()]" if query else "_Request"
+    signature = [f"{name}: _PathParam_{name}" for name in names]
+    signature.append(f"_payload: {payload}")
+    arguments = ["_payload", *(f"{name}={name}" for name in names)]
+    if context is not None:
+        signature.extend(
+            [
+                "_context: _Annotated[_Context, _Depends(_get_context)]",
+                "_http_request: _HTTPRequest",
+            ]
+        )
+        arguments.append(f"{context}=_context")
+    definition = "async def" if asynchronous else "def"
+    await_call = "await " if asynchronous else ""
+    lines = [f"{definition} _endpoint({', '.join(signature)}) -> _Response:"]
+    if context is not None:
+        lines.extend(
+            [
+                f"    if {context!r} in _http_request.query_params:",
+                '        raise _HTTPException(status_code=422, detail="Server context cannot be supplied by the client")',
+            ]
+        )
+    lines.extend(
+        [
+            "    try:",
+            f"        _command = _to_application({', '.join(arguments)})",
+            f"        _result = {await_call}use_case.execute(_command)",
+            "    except _ValidationError as exc:",
+            "        raise _RequestValidationError(exc.errors()) from exc",
+            "    return _present_result(_result)",
+        ]
+    )
+    return "\n".join(lines)

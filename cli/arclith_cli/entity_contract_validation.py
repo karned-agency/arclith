@@ -40,6 +40,7 @@ def typing_references(
         "Annotated",
         "ClassVar",
         "Final",
+        "Generic",
         "List",
         "Literal",
         "Optional",

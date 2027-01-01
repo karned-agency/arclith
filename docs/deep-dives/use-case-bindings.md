@@ -226,7 +226,11 @@ arclith-cli expose-usecase reserve --via fastapi --feature reservations \
 - `Request` est un DTO Pydantic dédié aux champs clients (body pour POST, PUT
   et PATCH, query pour GET et DELETE). Il doit déclarer `extra="forbid"`.
 - Chaque paramètre du chemin correspond à un champ scalaire du port. Le module
-  exporte son type `PathParam_<champ>`.
+  exporte son type `PathParam_<champ>`. Les champs hérités des modèles du
+  projet sont résolus par AST, avec les imports et la priorité de la
+  sous-classe. Les valeurs d'un `Literal` de chemin font partie du contrat
+  public ; la recette les conserve et vérifie leur égalité indépendamment
+  de leur ordre.
 - `--context-field actor` réserve ce champ applicatif à `Depends(get_context)`.
   La route injecte le résultat de la dépendance dans le mapper. Le DTO ne
   peut déclarer ce champ ni ses alias ; un champ supplémentaire fourni par le
