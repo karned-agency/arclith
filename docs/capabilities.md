@@ -29,7 +29,7 @@ arclith-cli capabilities --json
 
 | Capability | Couche | Adapters | Quand la lire |
 |---|---|---|---|
-| [api](capabilities/api.md) | inbound | `fastapi` | exposer un use case ou projeter une feature en HTTP |
+| [api](capabilities/api.md) | inbound | `fastapi` | exposer un use case (contrat automatique ou [explicite](deep-dives/use-case-bindings.md#contrat-fastapi-explicite)) ou projeter une feature en HTTP |
 | [mcp](capabilities/mcp.md) | inbound | `fastmcp` | exposer des tools MCP |
 | [agent](capabilities/agent.md) | inbound | `langgraph` | exposer un agent LangGraph |
 | [agent-persistence](capabilities/agent-persistence.md) | inbound | `langgraph` | conserver threads et mémoire cross-thread |

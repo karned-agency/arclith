@@ -1,0 +1,511 @@
+"""Acceptance tests for issue #258, through the CLI and the generated HTTP registry."""
+
+from dataclasses import replace
+import importlib
+import json
+import shutil
+from pathlib import Path
+import sys
+from uuid import uuid4
+
+import pytest
+from fastapi import APIRouter, FastAPI
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from arclith_cli.main import app
+from arclith_cli.recipe import load_recipe, save_recipe, snapshot_project_files
+
+PACKAGE = "notes_demo"
+PORT = Path(f"src/{PACKAGE}/domain/ports/inbound/get_note.py")
+ADAPTER = Path(f"src/{PACKAGE}/adapters/inbound/fastapi")
+COMPONENT = ADAPTER / "contracts/explicit_note.py"
+MODULE = f"{PACKAGE}.adapters.inbound.fastapi.contracts.explicit_note"
+GENERATED = (
+    Path(".arclith/bindings/fastapi.json"),
+    ADAPTER / "bindings_generated.py",
+    Path(f"src/{PACKAGE}/infrastructure/use_cases_generated.py"),
+)
+MINIMAL_PORT = """from typing import Protocol
+from uuid import UUID
+from pydantic import BaseModel
+
+class GetNoteCommand(BaseModel):
+    note_id: UUID
+
+class GetNoteResult(BaseModel):
+    title: str = 'Note'
+
+class GetNotePort(Protocol):
+    async def execute(self, command: GetNoteCommand) -> GetNoteResult: ...
+"""
+RICH_PORT = """from typing import Protocol
+from uuid import UUID
+from pydantic import BaseModel
+
+class Actor(BaseModel):
+    subject: str
+
+class GetNoteCommand(BaseModel):
+    org_id: UUID
+    note_id: UUID
+    count: int
+    actor: Actor
+
+class Item(BaseModel):
+    title: str
+
+class GetNoteResult(BaseModel):
+    item: Item
+
+class GetNotePort(Protocol):
+    async def execute(self, command: GetNoteCommand) -> RETURN_TYPE: ...
+"""
+EXPLICIT_COMPONENT = """from typing import Annotated
+from uuid import UUID
+from fastapi import HTTPException, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict
+from notes_demo.domain.ports.inbound.get_note import Actor, GetNoteCommand, GetNoteResult
+
+type PathParam_org_id = UUID
+type PathParam_note_id = UUID
+Context = Actor
+
+class Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    count: int
+
+class ItemResponse(BaseModel):
+    label: str
+
+class NoteResponse(BaseModel):
+    item: ItemResponse
+
+type Response = RESPONSE_TYPE
+
+
+def get_context(credentials: Annotated[HTTPAuthorizationCredentials, Security(HTTPBearer())]) -> Actor:
+    if credentials.credentials != "valid-test-token":
+        raise HTTPException(status_code=401)
+    return Actor(subject="verified-server-actor")
+
+
+def to_application(payload: Request, *, org_id: UUID, note_id: UUID, actor: Actor) -> GetNoteCommand:
+    return GetNoteCommand(org_id=org_id, note_id=note_id, count=payload.count, actor=actor)
+
+
+def present_result(result: RESULT_TYPE) -> Response:
+    return PRESENTATION
+"""
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    runner = CliRunner()
+    result = runner.invoke(app, ["init", "notes-demo", "--dir", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    root = tmp_path / "notes-demo"
+    monkeypatch.chdir(root)
+    monkeypatch.syspath_prepend(str(root / "src"))
+    for args in (
+        ["add-adapter", "--capability", "api", "--adapter", "fastapi", "--yes"],
+        ["add-usecase", "GetNote", "--no-entity"],
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+    yield root, runner
+    for name in tuple(sys.modules):
+        if name == PACKAGE or name.startswith(PACKAGE + "."):
+            sys.modules.pop(name)
+
+
+def _expose(runner, *args, path="/v1/notes/{note_id}", method="GET"):
+    return runner.invoke(
+        app,
+        [
+            "expose-usecase",
+            "get_note",
+            "--via",
+            "fastapi",
+            "--feature",
+            "notes",
+            "--method",
+            method,
+            "--path",
+            path,
+            *args,
+        ],
+    )
+
+
+def _replay(root, runner, target):
+    return runner.invoke(
+        app,
+        [
+            "replay",
+            str(root / "arclith.recipe.yaml"),
+            "--dir",
+            str(target),
+            "--strict",
+        ],
+    )
+
+
+def _assert_same_generated(root, target):
+    for path in GENERATED:
+        assert (root / path).read_bytes() == (target / path).read_bytes(), path
+
+
+def test_minimal_path_replays_in_one_strict_pass(project, tmp_path):
+    root, runner = project
+    (root / PORT).write_text(MINIMAL_PORT)
+    before = snapshot_project_files(root)
+    assert _expose(runner, "--dry-run").exit_code == 0
+    assert snapshot_project_files(root) == before
+    result = _expose(runner)
+    assert result.exit_code == 0, result.output
+    recipe = load_recipe(root / "arclith.recipe.yaml")
+    metadata = recipe.steps[-1].args["saved_entry"]["http_contract"]
+    assert metadata["version"] == 1
+    assert metadata["path_parameters"] == [{"name": "note_id", "type": "uuid.UUID"}]
+
+    target = tmp_path / "clean" / "notes-demo"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)
+
+    # Re-exposing a restored port must validate the recorded type.
+    (root / PORT).write_text(MINIMAL_PORT.replace("note_id: UUID", "note_id: int"))
+    before = snapshot_project_files(root)
+    result = _expose(runner)
+    assert result.exit_code != 0
+    assert "note_id" in result.output and "HTTP path contract changed" in " ".join(
+        result.output.split()
+    )
+    assert snapshot_project_files(root) == before
+
+
+def test_legacy_recipe_with_missing_path_has_migration_diagnostic(project, tmp_path):
+    root, runner = project
+    (root / PORT).write_text(MINIMAL_PORT)
+    assert _expose(runner).exit_code == 0
+    path = root / "arclith.recipe.yaml"
+    recipe = load_recipe(path)
+    step = recipe.steps[-1]
+    legacy_args = {
+        key: value
+        for key, value in step.args.items()
+        if key not in {"saved_entry", "source_scaffold"}
+    }
+    save_recipe(
+        replace(recipe, steps=(*recipe.steps[:-1], replace(step, args=legacy_args))),
+        path,
+    )
+    manifest_path = root / GENERATED[0]
+    manifest = json.loads(manifest_path.read_text())
+    manifest["bindings"][0].pop("http_contract")
+    manifest_path.write_text(json.dumps(manifest))
+    result = _replay(root, runner, tmp_path / "legacy")
+    assert result.exit_code != 0
+    for text in ("get_note", "note_id", "expose it again"):
+        assert text in result.output
+
+    result = _expose(runner)
+    assert result.exit_code == 0, result.output
+    upgraded = load_recipe(path)
+    assert len(upgraded.steps) == len(recipe.steps)
+    assert upgraded.steps[-1].args["saved_entry"]["http_contract"]["version"] == 1
+    target = tmp_path / "migrated"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)
+
+
+def test_legacy_simple_recipe_still_replays(project, tmp_path):
+    root, runner = project
+    assert _expose(runner, path="/v1/notes").exit_code == 0
+    path = root / "arclith.recipe.yaml"
+    recipe = load_recipe(path)
+    step = recipe.steps[-1]
+    legacy_args = {
+        key: value
+        for key, value in step.args.items()
+        if key
+        not in {"saved_entry", "source_scaffold", "contract_module", "context_field"}
+    }
+    save_recipe(
+        replace(recipe, steps=(*recipe.steps[:-1], replace(step, args=legacy_args))),
+        path,
+    )
+    target = tmp_path / "legacy"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)
+
+
+@pytest.mark.parametrize("collection", [False, True])
+def test_explicit_contract_http_and_replay(project, tmp_path, monkeypatch, collection):
+    root, runner = project
+    result_type = "tuple[GetNoteResult, ...]" if collection else "GetNoteResult"
+    response_type = "tuple[NoteResponse, ...]" if collection else "NoteResponse"
+    presentation = (
+        "tuple(NoteResponse(item=ItemResponse(label=note.item.title)) for note in result)"
+        if collection
+        else "NoteResponse(item=ItemResponse(label=result.item.title))"
+    )
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", result_type))
+    component = (
+        EXPLICIT_COMPONENT.replace("RESPONSE_TYPE", response_type)
+        .replace("RESULT_TYPE", result_type)
+        .replace("PRESENTATION", presentation)
+    )
+    # A top-level side effect would fail if the CLI imported this module.
+    (root / COMPONENT).write_text(
+        component + "\nraise RuntimeError('must not import during exposure')\n"
+    )
+    path = "/v1/orgs/{org_id}/notes/{note_id}"
+    options = ["--contract-module", MODULE, "--context-field", "actor"]
+    before = snapshot_project_files(root)
+    result = _expose(runner, *options, "--dry-run", path=path, method="POST")
+    assert result.exit_code == 0, result.output
+    assert snapshot_project_files(root) == before
+    result = _expose(runner, *options, path=path, method="POST")
+    assert result.exit_code == 0, result.output
+    (root / COMPONENT).write_text(component + "\n# developer update\n")
+    before = snapshot_project_files(root)
+    recipe_before = (root / "arclith.recipe.yaml").read_bytes()
+    result = _expose(runner, *options, path=path, method="POST")
+    assert result.exit_code == 0, result.output
+    assert snapshot_project_files(root) == before
+    assert (root / "arclith.recipe.yaml").read_bytes() == recipe_before
+
+    target = tmp_path / "clean" / "notes-demo"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)
+    route = ADAPTER / "routers/v1/notes/routes/get_note.py"
+    assert (root / route).read_bytes() == (target / route).read_bytes()
+
+    # Simulate restoring developer-owned files from Git after a one-pass replay.
+    for developer_path in (PORT, COMPONENT):
+        shutil.copyfile(root / developer_path, target / developer_path)
+    monkeypatch.syspath_prepend(str(target / "src"))
+    contracts = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.get_note")
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+    received = []
+
+    class FakePort:
+        async def execute(self, command):
+            received.append(command)
+            result = contracts.GetNoteResult(
+                item=contracts.Item(title=f"count={command.count}")
+            )
+            return (result, result) if collection else result
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    schema = api.openapi()
+    operation = schema["paths"][path]["post"]
+    assert {
+        (p["name"], p["in"], p["schema"]["format"]) for p in operation["parameters"]
+    } == {("org_id", "path", "uuid"), ("note_id", "path", "uuid")}
+    body_schema = schema["components"]["schemas"]["Request"]
+    assert set(body_schema["properties"]) == {"count"}
+    assert body_schema["additionalProperties"] is False
+    assert operation["security"]
+    org_id, note_id = uuid4(), uuid4()
+    url = f"/v1/orgs/{org_id}/notes/{note_id}"
+    client = TestClient(api)
+    headers = {"Authorization": "Bearer valid-test-token"}
+    assert client.post(url, json={"count": 2}).status_code == 401
+    assert (
+        client.post(
+            url, json={"count": 2, "actor": {"subject": "forged"}}, headers=headers
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            url + "?actor=forged", json={"count": 2}, headers=headers
+        ).status_code
+        == 422
+    )
+    assert received == []
+    response = client.post(url, json={"count": 2}, headers=headers)
+    assert response.status_code == 200, response.text
+    expected = {"item": {"label": "count=2"}}
+    assert response.json() == ([expected, expected] if collection else expected)
+    assert len(received) == 1
+    assert received[0].org_id == org_id
+    assert received[0].note_id == note_id
+    assert received[0].count == 2
+    assert received[0].actor.subject == "verified-server-actor"
+
+
+def test_explicit_validates_unknown_path_and_component_types(project):
+    root, runner = project
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", "GetNoteResult"))
+    (root / COMPONENT).write_text(
+        EXPLICIT_COMPONENT.replace(
+            "type PathParam_note_id = UUID", "type PathParam_note_id = int"
+        )
+    )
+    options = ["--contract-module", MODULE, "--context-field", "actor", "--dry-run"]
+    before = snapshot_project_files(root)
+    result = _expose(
+        runner, *options, path="/v1/orgs/{org_id}/notes/{missing}", method="POST"
+    )
+    assert result.exit_code != 0 and "missing" in result.output
+    result = _expose(
+        runner, *options, path="/v1/orgs/{org_id}/notes/{note_id}", method="POST"
+    )
+    assert result.exit_code != 0 and "PathParam_note_id" in result.output
+    assert snapshot_project_files(root) == before
+
+
+def test_explicit_and_automatic_routes_share_collision_validation(project):
+    root, runner = project
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", "GetNoteResult"))
+    component = (
+        EXPLICIT_COMPONENT.replace("RESPONSE_TYPE", "NoteResponse")
+        .replace("RESULT_TYPE", "GetNoteResult")
+        .replace(
+            "PRESENTATION", "NoteResponse(item=ItemResponse(label=result.item.title))"
+        )
+    )
+    (root / COMPONENT).write_text(component)
+    path = "/v1/orgs/{org_id}/notes/{note_id}"
+    options = ["--contract-module", MODULE, "--context-field", "actor"]
+    assert _expose(runner, *options, path=path, method="POST").exit_code == 0
+    other = PORT.with_name("other_note.py")
+    (root / other).write_text(
+        MINIMAL_PORT.replace("GetNote", "OtherNote").replace(
+            "note_id: UUID", "org_id: UUID\n    note_id: UUID"
+        )
+    )
+    before = snapshot_project_files(root)
+    result = runner.invoke(
+        app,
+        [
+            "expose-usecase",
+            "other_note",
+            "--via",
+            "fastapi",
+            "--feature",
+            "notes",
+            "--method",
+            "POST",
+            "--path",
+            path,
+        ],
+    )
+    assert result.exit_code != 0 and "HTTP method and path shape" in " ".join(
+        result.output.split()
+    )
+    assert snapshot_project_files(root) == before
+
+
+def test_replay_does_not_ignore_drift_on_implemented_port(project):
+    root, runner = project
+    (root / PORT).write_text(MINIMAL_PORT)
+    assert _expose(runner).exit_code == 0
+    (root / PORT).write_text(MINIMAL_PORT.replace("note_id", "other_id"))
+    before = snapshot_project_files(root)
+    result = runner.invoke(
+        app,
+        [
+            "replay",
+            str(root / "arclith.recipe.yaml"),
+            "--dir",
+            str(root),
+            "--from-step",
+            "0004",
+            "--strict",
+        ],
+    )
+    assert result.exit_code != 0 and "note_id" in result.output
+    assert snapshot_project_files(root) == before
+
+
+def test_explicit_get_context_is_not_a_query_parameter(project):
+    root, runner = project
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", "GetNoteResult"))
+    component = (
+        EXPLICIT_COMPONENT.replace("RESPONSE_TYPE", "NoteResponse")
+        .replace("RESULT_TYPE", "GetNoteResult")
+        .replace(
+            "PRESENTATION", "NoteResponse(item=ItemResponse(label=result.item.title))"
+        )
+    )
+    (root / COMPONENT).write_text(component)
+    path = "/v1/orgs/{org_id}/notes/{note_id}"
+    result = _expose(
+        runner, "--contract-module", MODULE, "--context-field", "actor", path=path
+    )
+    assert result.exit_code == 0, result.output
+    contracts = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.get_note")
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+    received = []
+
+    class FakePort:
+        async def execute(self, command):
+            received.append(command)
+            return contracts.GetNoteResult(item=contracts.Item(title="Note"))
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    params = api.openapi()["paths"][path]["get"]["parameters"]
+    assert {(p["name"], p["in"]) for p in params} == {
+        ("org_id", "path"),
+        ("note_id", "path"),
+        ("count", "query"),
+    }
+    client = TestClient(api)
+    url = f"/v1/orgs/{uuid4()}/notes/{uuid4()}"
+    headers = {"Authorization": "Bearer valid-test-token"}
+    assert client.get(url + "?count=1&actor=forged", headers=headers).status_code == 422
+    assert received == []
+    response = client.get(url + "?count=1", headers=headers)
+    assert response.status_code == 200, response.text
+    assert received[0].actor.subject == "verified-server-actor"
+
+
+def test_explicit_context_dependency_cannot_accept_client_identity(project):
+    root, runner = project
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", "GetNoteResult"))
+    component = (
+        EXPLICIT_COMPONENT.replace("RESPONSE_TYPE", "NoteResponse")
+        .replace("RESULT_TYPE", "GetNoteResult")
+        .replace(
+            "PRESENTATION", "NoteResponse(item=ItemResponse(label=result.item.title))"
+        )
+    )
+    component += "\n\ndef get_context(actor: Actor) -> Actor:\n    return actor\n"
+    (root / COMPONENT).write_text(component)
+    path = "/v1/orgs/{org_id}/notes/{note_id}"
+    result = _expose(
+        runner,
+        "--contract-module",
+        MODULE,
+        "--context-field",
+        "actor",
+        path=path,
+        method="POST",
+    )
+    assert result.exit_code == 0, result.output
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+    router = APIRouter(prefix="/v1")
+    with pytest.raises(ValueError, match="Server context dependency cannot declare"):
+        registry.register(router, get_note=object())
+    assert router.routes == []

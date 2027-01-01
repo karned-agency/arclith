@@ -13,6 +13,7 @@ def request_imports(
     module: str,
     *,
     before_line: int,
+    response: bool = False,
 ) -> tuple[str, ...]:
     """Copy only bindings visible to the inspected request or response model."""
     statements: list[str] = []
@@ -52,7 +53,11 @@ def request_imports(
     unresolved = pending - resolved
     if unresolved:
         raise ValueError(
-            "Unresolved local request dependencies require an explicit mapper: "
+            (
+                "Unresolved local response dependencies require an explicit presenter: "
+                if response
+                else "Unresolved local request dependencies require an explicit mapper: "
+            )
             + ", ".join(sorted(unresolved))
         )
     return tuple(statements)

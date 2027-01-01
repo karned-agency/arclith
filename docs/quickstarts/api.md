@@ -114,3 +114,6 @@ probe ne sont présents qu'après ajout explicite de la capability `probe`.
 Lire [MCP](mcp.md), puis [api/fastapi](../capabilities/api.md). Pour exporter les traces et
 métriques sans modifier le service, suivre
 [OpenTelemetry de bout en bout](../capabilities/opentelemetry.md).
+
+Pour une route dont le contrat est composé ou comporte une identité injectée,
+voir le [contrat FastAPI explicite et son rejeu en CI](../deep-dives/use-case-bindings.md#contrat-fastapi-explicite).

@@ -63,6 +63,12 @@ puis convertit le résultat en DTO de réponse. La chaîne de routers
 `application -> v1 -> feature -> opération` n'inclut chaque niveau qu'une fois.
 Le transport ne publie pas directement l'entité du domaine.
 
+Pour les DTO et résultats composés, ou un champ d'identité injecté côté serveur,
+utiliser `expose-usecase --contract-module <module>` et, si nécessaire,
+`--context-field <champ>`. Le [contrat FastAPI explicite et son rejeu en CI](../deep-dives/use-case-bindings.md#contrat-fastapi-explicite)
+décrivent les exports du composant, la validation des chemins et la
+reconstruction de la composition.
+
 ## Projeter Une Feature CRUD
 
 Lorsqu'une feature possède un manifeste de blueprint CRUD, exposer son contrat

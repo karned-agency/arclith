@@ -22,6 +22,8 @@ def resolve_binding_options(
     method: str | None,
     status_code: int,
     command_type: str | None,
+    explicit: bool = False,
+    validate_request: bool = True,
 ) -> BindingOptions:
     feature_name = public_identifier(feature or contract.name)
     name = public_name or contract.name
@@ -34,7 +36,8 @@ def resolve_binding_options(
         via, feature_name, name, path, http_method, status_code, wire_type
     )
     validate_binding_options(options)
-    _validate_transport_request(contract, via, http_method, path)
+    if validate_request:
+        _validate_transport_request(contract, via, http_method, path, explicit=explicit)
     return options
 
 
@@ -49,6 +52,15 @@ def validate_binding_options(options: BindingOptions) -> None:
             "Public component name must start with a letter and contain letters, digits, _, ., : or -"
         )
     _validate_http(options.http_path, options.method, options.status_code)
+    if options.via == "fastapi":
+        reserved = _RESERVED_PATH_FIELDS.intersection(
+            http_path_parameters(options.http_path)
+        )
+        if reserved:
+            raise ValueError(
+                "HTTP path parameters collide with generated binding names: "
+                + ", ".join(sorted(reserved))
+            )
     _validate_command_type(options.command_type)
 
 
@@ -85,6 +97,8 @@ def _validate_transport_request(
     via: str,
     method: str,
     path: str,
+    *,
+    explicit: bool = False,
 ) -> None:
     declared_path_parameters = http_path_parameters(path)
     if via != "fastapi" and declared_path_parameters:
@@ -109,17 +123,10 @@ def _validate_transport_request(
             "HTTP path parameters require scalar request fields: "
             + ", ".join(incompatible)
         )
-    reserved = tuple(
-        parameter for parameter in path_parameters if parameter in _RESERVED_PATH_FIELDS
-    )
-    if reserved:
-        raise ValueError(
-            "HTTP path parameters collide with generated binding names: "
-            + ", ".join(reserved)
-        )
     if (
         via == "fastapi"
         and method in {"GET", "DELETE"}
+        and not explicit
         and not contract.query_compatible
     ):
         raise ValueError(

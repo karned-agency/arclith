@@ -7,6 +7,7 @@ import keyword
 from pathlib import Path
 
 from arclith_cli.adapter_blueprints import BLUEPRINT_VERSION
+from arclith_cli.binding_http_contract import validate_http_contract
 from arclith_cli.binding_options import validate_binding_options
 from arclith_cli.binding_rendering import BindingOptions
 
@@ -41,13 +42,13 @@ def _validate_manifest_entries(
 ) -> None:
     seen: set[str] = set()
     for entry in entries:
-        _validate_manifest_entry(entry, via, adapter_import, port_import)
+        validate_manifest_entry(entry, via, adapter_import, port_import)
         if entry["usecase"] in seen:
             raise ValueError("Duplicate use case in binding manifest")
         seen.add(entry["usecase"])
 
 
-def _validate_manifest_entry(
+def validate_manifest_entry(
     entry: dict,
     via: str,
     adapter_import: str,
@@ -61,7 +62,10 @@ def _validate_manifest_entry(
         "options",
         "factory",
     }
-    if not isinstance(entry, dict) or set(entry) != keys:
+    if not isinstance(entry, dict) or set(entry) not in (
+        keys,
+        keys | {"http_contract"},
+    ):
         raise ValueError("Invalid binding manifest entry")
     _validate_manifest_options(entry["options"], via)
     for key in ("usecase", "port"):
@@ -82,6 +86,12 @@ def _validate_manifest_entry(
     else:
         raise ValueError("Binding manifest port root is invalid")
     _validate_factory(entry["factory"], package)
+    if "http_contract" in entry:
+        if via != "fastapi":
+            raise ValueError("HTTP binding metadata belongs only to FastAPI")
+        validate_http_contract(
+            entry["http_contract"], entry["options"]["http_path"], adapter_import
+        )
 
 
 def _validate_factory(factory: object, package: str) -> None:

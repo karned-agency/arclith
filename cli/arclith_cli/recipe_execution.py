@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from rich.console import Console
+
 from arclith_cli.recipe_models import RecipeError, RecipeStep
 
 
@@ -42,7 +44,21 @@ def execute_binding_step(
     if command == "expose-usecase":
         from arclith_cli.usecase_binding import apply_binding, plan_binding
 
-        apply_binding(plan_binding(target_dir, **args))
+        try:
+            plan = plan_binding(target_dir, **args)
+            apply_binding(plan)
+            if plan.requires_developer_files:
+                Console().print(
+                    f"[yellow]Binding {plan.entry['usecase']}: CLI wiring restored. "
+                    "Restore developer-owned application and transport contracts "
+                    "from version control before running the service.[/yellow]"
+                )
+        except (ValueError, SyntaxError, TypeError) as exc:
+            raise RecipeError(
+                f"Cannot replay binding {args.get('usecase')}: {exc}. "
+                "Restore the implemented port and expose it again with the current CLI "
+                "to upgrade the legacy recipe before replaying (see FastAPI binding recipes in the documentation)."
+            ) from exc
         return
     from arclith_cli.feature_projection import add_feature_projection_cmd
 

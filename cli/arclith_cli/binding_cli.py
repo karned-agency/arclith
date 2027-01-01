@@ -6,8 +6,9 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from arclith_cli.binding_recipe import upgrade_legacy_binding_steps
 from arclith_cli.recipe import record_successful_step, snapshot_project_files
-from arclith_cli.usecase_binding import apply_binding, plan_binding
+from arclith_cli.usecase_binding import apply_binding, binding_recipe_args, plan_binding
 
 console = Console()
 
@@ -25,6 +26,20 @@ def expose_usecase_command(
     method: Annotated[str | None, typer.Option("--method")] = None,
     status_code: Annotated[int, typer.Option("--status-code")] = 200,
     command_type: Annotated[str | None, typer.Option("--command-type")] = None,
+    contract_module: Annotated[
+        str | None,
+        typer.Option(
+            "--contract-module",
+            help="Project-owned FastAPI Request, Response, mapper and presenter module.",
+        ),
+    ] = None,
+    context_field: Annotated[
+        str | None,
+        typer.Option(
+            "--context-field",
+            help="Application field populated by the explicit contract's get_context dependency.",
+        ),
+    ] = None,
     dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
     no_record: Annotated[bool, typer.Option("--no-record", hidden=True)] = False,
 ) -> None:
@@ -39,6 +54,8 @@ def expose_usecase_command(
         "method": method,
         "status_code": status_code,
         "command_type": command_type,
+        "contract_module": contract_module,
+        "context_field": context_field,
     }
     try:
         plan = plan_binding(root, **args)
@@ -53,14 +70,24 @@ def expose_usecase_command(
             return
         before = snapshot_project_files(root) if not no_record else {}
         changed = apply_binding(plan)
-        if changed and not no_record:
-            record_successful_step(
-                root, command="expose-usecase", args=args, before=before
-            )
+        if not no_record:
+            recipe_args = binding_recipe_args(plan, args)
+            upgraded = upgrade_legacy_binding_steps(root, recipe_args)
+            if changed and not upgraded:
+                record_successful_step(
+                    root,
+                    command="expose-usecase",
+                    args=recipe_args,
+                    before=before,
+                )
         console.print(
             f"Binding ready ({len(changed)} changed files). "
             "The generated composition root injects this use case into the transport."
         )
     except (ValueError, SyntaxError, OSError) as exc:
         console.print(f"[red]Binding rejected:[/red] {exc}")
+        if via == "fastapi" and contract_module is None:
+            console.print(
+                "For custom DTOs or results, provide --contract-module (and --context-field for server context)."
+            )
         raise typer.Exit(1) from exc
