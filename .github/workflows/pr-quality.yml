@@ -21,14 +21,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ["==2.24.0", ">=2.24.0,<3.0.0"]
+        version: ["2.24.0", "latest"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - run: uv sync --frozen --group dev --extra langgraph
-      - run: uv pip install --upgrade "pydantic-ai-slim[anthropic,openai]${{ matrix.version }}"
+      - if: matrix.version == 'latest'
+        run: uv pip install --upgrade 'pydantic-ai-slim[anthropic,openai]>=2.24.0,<3.0.0'
+      - if: matrix.version == '2.24.0'
+        run: uv run --no-sync python -c "from importlib.metadata import version; assert version('pydantic-ai-slim') == '2.24.0'"
       - run: uv run --no-sync python -m pytest -q tests/units/infrastructure/test_lm.py tests/units/adapters/outbound/test_pydantic_ai_llm.py
 
   lint:
