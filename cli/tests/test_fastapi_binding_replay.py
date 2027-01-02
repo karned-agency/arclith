@@ -1147,3 +1147,45 @@ def test_partial_legacy_migration_preserves_all_generated_artifacts(project, tmp
     result = _replay(root, runner, target)
     assert result.exit_code == 0, result.output
     _assert_same_generated(root, target)
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "usecase", "class_name"),
+    [("GetURL", "get_url", "GetURL"), ("get__note", "get__note", "GetNote")],
+)
+def test_renamed_port_recognizes_nonbijective_scaffold_names(
+    project, tmp_path, raw_name, usecase, class_name
+):
+    root, runner = project
+    result = runner.invoke(app, ["add-usecase", raw_name, "--no-entity"])
+    assert result.exit_code == 0, result.output
+    port = root / PORT.with_name(f"{usecase}.py")
+    port.write_text(
+        MINIMAL_PORT.replace("GetNote", class_name).replace(
+            f"{class_name}Port", "RenamedPort"
+        )
+    )
+    implementation = root / f"src/{PACKAGE}/application/use_cases/{usecase}.py"
+    implementation.write_text(
+        implementation.read_text().replace(f"{class_name}Port", "RenamedPort")
+    )
+    result = runner.invoke(
+        app,
+        [
+            "expose-usecase",
+            usecase,
+            "--via",
+            "fastapi",
+            "--feature",
+            "notes",
+            "--method",
+            "GET",
+            "--path",
+            "/v1/notes/{note_id}",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    target = tmp_path / "scaffold-name"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)

@@ -195,6 +195,9 @@ def _scaffold_class_name(tree: ast.Module, usecase: str) -> str | None:
         for node in tree.body
         if isinstance(node, ast.ClassDef) and node.name.endswith("Port")
     ]
-    if len(names) != 1 or EntityNames.from_input(names[0]).snake != usecase:
+    if len(names) != 1:
         return None
-    return names[0]
+    name = names[0]
+    if name == EntityNames.from_input(usecase).pascal:
+        return name
+    return name if EntityNames.from_input(name).snake == usecase else None
