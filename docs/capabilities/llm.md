@@ -60,6 +60,10 @@ arclith-cli add-adapter \
 
 ## Configuration
 
+Les modèles OpenAI-compatibles sont testés avec la version minimale et la
+dernière version disponible de Pydantic AI dans la plage prise en charge par
+Arclith (`>=2.24.0,<3.0.0`).
+
 LM Studio génère une configuration OpenAI-compatible:
 
 ```yaml

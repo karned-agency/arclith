@@ -31,7 +31,8 @@ def build_pydantic_ai_model(settings: LMSettings):
         raise ValueError("base_url is required for provider='openai'")
 
     try:
-        from pydantic_ai.models.openai import OpenAIChatModel, OpenAIModelProfile
+        from pydantic_ai.models.openai import OpenAIChatModel
+        from pydantic_ai.profiles.openai import OpenAIModelProfile
         from pydantic_ai.providers.openai import OpenAIProvider
     except ModuleNotFoundError as exc:
         raise RuntimeError(
