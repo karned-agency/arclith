@@ -15,6 +15,22 @@ env:
   PYTHON_VERSION: "3.13"
 
 jobs:
+  llm-compatibility:
+    name: Pydantic AI (${{ matrix.version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["==2.24.0", ">=2.24.0,<3.0.0"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen --group dev --extra langgraph
+      - run: uv pip install --upgrade "pydantic-ai-slim[anthropic,openai]${{ matrix.version }}"
+      - run: uv run --no-sync python -m pytest -q tests/units/infrastructure/test_lm.py tests/units/adapters/outbound/test_pydantic_ai_llm.py
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -79,7 +95,7 @@ jobs:
     name: Report
     runs-on: ubuntu-latest
     if: always() && github.event_name == 'pull_request'
-    needs: [lint, security, complexity, coverage, typecheck]
+    needs: [lint, security, complexity, coverage, typecheck, llm-compatibility]
     steps:
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
@@ -90,6 +106,7 @@ jobs:
               ['Security',               '${{ needs.security.result }}'],
               ['Complexity',             '${{ needs.complexity.result }}'],
               ['Coverage',               '${{ needs.coverage.result }}'],
+              ['Pydantic AI compatibility', '${{ needs.llm-compatibility.result }}'],
               ['Type checking *(info)*', '${{ needs.typecheck.result }}'],
             ];
 
