@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from arclith_cli.adapter_blueprints import BLUEPRINT_VERSION, render_feature_blueprint
-from arclith_cli.binding_contract import UseCaseContract, inspect_usecase
+from arclith_cli.binding_contract import UseCaseContract
 from arclith_cli.binding_composition import (
     GENERATED_COMPOSITION_HEADER,
     GENERATED_REGISTRY_HEADER,
@@ -14,8 +14,15 @@ from arclith_cli.binding_composition import (
     render_composition,
     render_registry,
 )
+from arclith_cli.binding_explicit import render_explicit_binding
+from arclith_cli.binding_entry import (
+    BindingContainer,
+    BindingRequest,
+    reject_contract_drift,
+    resolve_binding_entry,
+)
+from arclith_cli.binding_http_contract import is_scaffold_port
 from arclith_cli.binding_manifest import load_manifest
-from arclith_cli.binding_options import resolve_binding_options
 from arclith_cli.binding_rendering import (
     ApplicationErrorMapping,
     BindingOptions,
@@ -25,6 +32,18 @@ from arclith_cli.binding_rendering import (
 )
 from arclith_cli.http_paths import http_path_parameters, http_route_shape
 from arclith_cli.project_paths import ProjectPaths, detect_project_paths
+
+__all__ = [
+    "BindingBatchPlan",
+    "BindingContainer",
+    "BindingPlan",
+    "BindingRequest",
+    "TRANSPORTS",
+    "apply_binding",
+    "binding_recipe_args",
+    "plan_binding",
+    "plan_bindings",
+]
 
 TRANSPORTS = ("fastapi", "fastmcp", "langgraph", "rabbitmq")
 
@@ -36,27 +55,8 @@ class BindingPlan:
     options: BindingOptions
     project_dir: Path
     originals: dict[Path, bytes | None]
-
-
-@dataclass(frozen=True)
-class BindingContainer:
-    module: str
-    builder: str
-    attribute: str
-
-
-@dataclass(frozen=True)
-class BindingRequest:
-    usecase: str
-    via: str
-    feature: str | None
-    public_name: str | None
-    http_path: str | None
-    method: str | None
-    status_code: int
-    command_type: str | None
-    container: BindingContainer | None
-    error_mappings: tuple[ApplicationErrorMapping, ...]
+    entry: dict
+    requires_developer_files: bool
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,8 @@ class BindingBatchPlan:
     files: dict[Path, str]
     preserved: tuple[Path, ...]
     options: tuple[BindingOptions, ...]
+    entries: tuple[dict, ...]
+    requires_developer_files: tuple[bool, ...]
     project_dir: Path
     originals: dict[Path, bytes | None]
 
@@ -79,6 +81,11 @@ def plan_binding(
     method: str | None = None,
     status_code: int = 200,
     command_type: str | None = None,
+    contract_module: str | None = None,
+    context_field: str | None = None,
+    saved_entry: dict | None = None,
+    source_scaffold: bool | None = None,
+    preserve_legacy_format: bool = False,
 ) -> BindingPlan:
     """Validate all choices and collisions before any filesystem mutation."""
     batch = plan_bindings(
@@ -95,8 +102,13 @@ def plan_binding(
                 command_type=command_type,
                 container=None,
                 error_mappings=(),
+                contract_module=contract_module,
+                context_field=context_field,
+                saved_entry=saved_entry,
+                source_scaffold=source_scaffold,
             ),
         ),
+        preserve_legacy_format=preserve_legacy_format,
     )
     return BindingPlan(
         files=batch.files,
@@ -104,12 +116,16 @@ def plan_binding(
         options=batch.options[0],
         project_dir=batch.project_dir,
         originals=batch.originals,
+        entry=batch.entries[0],
+        requires_developer_files=batch.requires_developer_files[0],
     )
 
 
 def plan_bindings(
     project_dir: Path,
     requests: tuple[BindingRequest, ...],
+    *,
+    preserve_legacy_format: bool = False,
 ) -> BindingBatchPlan:
     """Preflight multiple bindings against one cumulative manifest before writes."""
     if not requests:
@@ -139,62 +155,39 @@ def plan_bindings(
     planned: dict[Path, str] = {}
     preserved: set[Path] = set()
     resolved_options: list[BindingOptions] = []
+    resolved_entries: list[dict] = []
+    requires_developer_files: list[bool] = []
     for request in requests:
-        contract = inspect_usecase(paths, request.usecase)
-        if contract.requires_container and request.container is None:
-            raise ValueError(
-                f"Use case {contract.name} requires its application feature container; "
-                "use expose-feature"
+        try:
+            contract, options, entry, restore_only = resolve_binding_entry(
+                paths, request, prefix
             )
-        if not contract.requires_container and request.container is not None:
-            raise ValueError(
-                f"Use case {contract.name} does not declare a container-managed dependency"
+            if preserve_legacy_format:
+                entry = _legacy_binding_entry(entries, entry)
+            entries = _merge_entry(entries, entry, root, contract, options)
+            developer_files, developer_preserved = _developer_files(
+                project_dir,
+                root,
+                contract,
+                options,
+                prefix,
+                paths.package_name or "",
+                request.error_mappings,
+                entry=entry,
+                restore_only=restore_only,
             )
-        options = resolve_binding_options(
-            contract,
-            via=request.via,
-            feature=request.feature,
-            public_name=request.public_name,
-            http_path=request.http_path,
-            method=request.method,
-            status_code=request.status_code,
-            command_type=request.command_type,
-        )
-        factory: dict[str, object] = {
-            "module": contract.implementation_module,
-            "class": contract.implementation,
-            "repository_entity_module": contract.repository_entity_module,
-            "repository_entity": contract.repository_entity,
-        }
-        if request.container is not None:
-            factory["container"] = asdict(request.container)
-        entry = {
-            "usecase": contract.name,
-            "port_module": contract.module,
-            "port": contract.port,
-            "binding_module": prefix
-            + "."
-            + native_module(contract, options).replace("/", "."),
-            "options": asdict(options),
-            "factory": factory,
-        }
-        entries = _merge_entry(entries, entry, root, contract, options)
-        developer_files, developer_preserved = _developer_files(
-            project_dir,
-            root,
-            contract,
-            options,
-            prefix,
-            paths.package_name or "",
-            request.error_mappings,
-        )
-        _merge_planned_files(planned, developer_files)
-        preserved.update(developer_preserved)
-        _merge_planned_files(
-            planned,
-            _contract_test_files(project_dir, via, prefix, contract, options),
-        )
+            _merge_planned_files(planned, developer_files)
+            preserved.update(developer_preserved)
+            if not restore_only and request.contract_module is None:
+                _merge_planned_files(
+                    planned,
+                    _contract_test_files(project_dir, via, prefix, contract, options),
+                )
+        except ValueError as exc:
+            raise ValueError(f"{request.usecase}: {exc}") from exc
         resolved_options.append(options)
+        resolved_entries.append(entry)
+        requires_developer_files.append(restore_only)
     composition_entries = _composition_entries(paths, manifest_path, entries)
     _merge_planned_files(
         planned,
@@ -215,9 +208,25 @@ def plan_bindings(
         files=planned,
         preserved=tuple(sorted(preserved)),
         options=tuple(resolved_options),
+        entries=tuple(resolved_entries),
+        requires_developer_files=tuple(requires_developer_files),
         project_dir=project_dir,
         originals=originals,
     )
+
+
+def binding_recipe_args(plan: BindingPlan, args: dict) -> dict:
+    """Record resolved HTTP choices and only the validated composition metadata."""
+    if plan.options.via != "fastapi":
+        return args
+    return {
+        **args,
+        **asdict(plan.options),
+        "saved_entry": plan.entry,
+        "source_scaffold": is_scaffold_port(
+            detect_project_paths(plan.project_dir), plan.entry
+        ),
+    }
 
 
 def _merge_planned_files(target: dict[Path, str], source: dict[Path, str]) -> None:
@@ -236,6 +245,18 @@ def _changed_files(planned: dict[Path, str]) -> dict[Path, str]:
     }
 
 
+def _legacy_binding_entry(entries: list[dict], entry: dict) -> dict:
+    """Replay historical entries without migrating their manifest format."""
+    if entry.get("http_contract", {}).get("component") is not None:
+        return entry
+    if any(
+        item["usecase"] == entry["usecase"] and "http_contract" in item
+        for item in entries
+    ):
+        return entry
+    return {key: value for key, value in entry.items() if key != "http_contract"}
+
+
 def _merge_entry(
     entries: list[dict],
     entry: dict,
@@ -248,15 +269,21 @@ def _merge_entry(
         None,
     )
     if registered is not None and registered != entry:
-        raise ValueError(
-            "This use case already has a different binding; preserve and edit "
-            "its public contract explicitly"
-        )
+        legacy_entry = {
+            key: value for key, value in entry.items() if key != "http_contract"
+        }
+        if (
+            registered != legacy_entry
+            or entry.get("http_contract", {}).get("component") is not None
+        ):
+            reject_contract_drift(registered, entry)
     _check_collisions(entries, entry)
     operation_files = (
         root / f"contracts/{contract.name}.py",
         root / (native_module(contract, options) + ".py"),
     )
+    if entry.get("http_contract", {}).get("component") is not None:
+        operation_files = operation_files[1:]
     if registered is None and any(path.exists() for path in operation_files):
         raise ValueError(
             "A developer file already occupies this binding; select a distinct use case name"
@@ -276,6 +303,9 @@ def _developer_files(
     prefix: str,
     package: str,
     error_mappings: tuple[ApplicationErrorMapping, ...],
+    *,
+    entry: dict,
+    restore_only: bool,
 ) -> tuple[dict[Path, str], tuple[Path, ...]]:
     via = options.via
     rendered = (
@@ -283,21 +313,26 @@ def _developer_files(
         if via in {"fastapi", "fastmcp"}
         else {}
     )
-    rendered.update(
-        {
-            "contracts/__init__.py": '"""Transport contracts snapshotted from typed application requests."""\n',
-            f"contracts/{contract.name}.py": render_contract(
-                contract,
-                _binding_path_parameters(options),
-            ),
-            native_module(contract, options) + ".py": render_binding(
-                contract,
-                options,
-                prefix,
-                error_mappings,
-            ),
-        }
-    )
+    if entry.get("http_contract", {}).get("component") is not None:
+        rendered[native_module(contract, options) + ".py"] = render_explicit_binding(
+            entry
+        )
+    elif not restore_only:
+        rendered.update(
+            {
+                "contracts/__init__.py": '"""Transport contracts snapshotted from typed application requests."""\n',
+                f"contracts/{contract.name}.py": render_contract(
+                    contract,
+                    _binding_path_parameters(options),
+                ),
+                native_module(contract, options) + ".py": render_binding(
+                    contract,
+                    options,
+                    prefix,
+                    error_mappings,
+                ),
+            }
+        )
     planned = {root / relative: content for relative, content in rendered.items()}
     _ensure_packages(project_dir, root, planned)
     preserved = tuple(sorted(path for path in planned if path.exists()))

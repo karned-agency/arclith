@@ -151,6 +151,15 @@ et rejouent le profil `minimal`. Les chemins HTTP absolus tels que `/v1/todos`
 sont des contrats publics portables ; seuls les chemins absolus de fichiers sont
 remplacés par `<external-path>`.
 
+Les étapes `expose-usecase --via fastapi` conservent une description versionnée
+du contrat HTTP et de la composition générée. Un replay strict dans un espace
+vierge peut reconstruire les manifests et registres même lorsque les paramètres
+du chemin avaient été ajoutés après `add-usecase`. Les DTO, les mappers, la
+dépendance d'identité et les règles métier restent des fichiers développeur.
+Le [guide du contrat explicite et du rejeu CI](deep-dives/use-case-bindings.md#contrat-fastapi-explicite)
+décrit aussi la migration des anciennes recettes dont les champs de chemin
+manquent.
+
 Avant de créer la cible, le préflight valide aussi les métadonnées de chaque
 blueprint sélectionné. Un nom de blueprint absent ou inconnu, des paramètres mal
 formés ou les digests obligatoires manquants d'un blueprint paramétré produisent

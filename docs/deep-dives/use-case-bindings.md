@@ -102,7 +102,7 @@ Le scan est AST et n'exécute aucun module projet. Il prend en charge un port
 `execute(self, request: CommandOrQuery) -> Result`, synchrone ou asynchrone,
 avec un modèle Pydantic local héritant directement de `BaseModel`. Un modèle
 hérité, générique, décoré ou comportant des méthodes/validateurs nécessite un
-mapper explicite ; la commande refuse ces cas avant toute écriture. Les imports
+mapper explicite ; le mode automatique refuse ces cas avant toute écriture. Les imports
 relatifs, annotations différées et constantes littérales de module sont pris en
 charge. Les dépendances locales non résolues ne sont pas copiées silencieusement.
 Les paramètres HTTP GET/DELETE doivent être scalaires ou des listes de scalaires ;
@@ -120,3 +120,181 @@ Le runtime RabbitMQ conserve les enveloppes, ACK, retry et DLX. Le binding valid
 le payload puis appelle le port typé ; il ne transmet pas les headers du broker
 au métier. Les tests du CLI exécutent les bindings HTTP, MCP, RabbitMQ et un graphe
 LangGraph avec interruption/reprise contre le même contrat applicatif.
+
+## Contrat FastAPI explicite
+
+Pour une identité vérifiée côté serveur, une réponse imbriquée ou une
+collection typée, fournir un module applicatif de transport avec
+`--contract-module`. Le CLI vérifie ses exports par analyse AST, puis génère
+une route qui appelle le mapper, le port et le présentateur. La recette
+enregistre uniquement les références et les métadonnées de composition.
+
+Exemple de commande dans le port `reserve.py` :
+
+```python
+from typing import Protocol
+from uuid import UUID
+
+from pydantic import BaseModel
+
+
+class Actor(BaseModel):
+    subject: str
+
+
+class ReserveCommand(BaseModel):
+    org_id: UUID
+    item_id: UUID
+    quantity: int
+    actor: Actor
+
+
+class Reservation(BaseModel):
+    identifier: UUID
+
+
+class ReserveResult(BaseModel):
+    reservation: Reservation
+
+
+class ReservePort(Protocol):
+    async def execute(self, command: ReserveCommand) -> tuple[ReserveResult, ...]: ...
+```
+
+Dans `src/inventory/adapters/inbound/fastapi/contracts/reserve_http.py` :
+
+```python
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
+
+from inventory.domain.ports.inbound.reserve import Actor, ReserveCommand, ReserveResult
+from inventory.adapters.inbound.fastapi.auth import get_verified_actor as get_context
+
+# Types des paramètres publics, vérifiés par le CLI avec ceux du port.
+type PathParam_org_id = UUID
+type PathParam_item_id = UUID
+Context = Actor
+
+
+class Request(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quantity: int
+
+
+class ReservationResponse(BaseModel):
+    id: UUID
+
+
+class ReserveResponse(BaseModel):
+    reservation: ReservationResponse
+
+
+type Response = tuple[ReserveResponse, ...]
+
+
+def to_application(
+    payload: Request, *, org_id: UUID, item_id: UUID, actor: Actor
+) -> ReserveCommand:
+    return ReserveCommand(
+        org_id=org_id, item_id=item_id, quantity=payload.quantity, actor=actor
+    )
+
+
+def present_result(result: tuple[ReserveResult, ...]) -> Response:
+    return tuple(
+        ReserveResponse(reservation=ReservationResponse(id=entry.reservation.identifier))
+        for entry in result
+    )
+```
+
+Le projet définit `get_verified_actor` comme une dépendance FastAPI qui valide
+l'identité (par exemple à l'aide de [l'authentification Arclith](../auth.md)).
+Elle renvoie un `Actor` construit depuis l'identité authentifiée et lève une
+erreur HTTP si l'accès est refusé. Le type `Context` est le type de ce retour.
+Lors de l'enregistrement de la route, une dépendance qui déclare un body ou
+un paramètre client portant le nom du champ de contexte est refusée.
+Le CLI n'exécute pas la dépendance et sa mise en œuvre reste dans le projet.
+
+```bash
+arclith-cli expose-usecase reserve --via fastapi --feature reservations \
+  --method POST --status-code 201 --path '/v1/orgs/{org_id}/items/{item_id}/reservations' \
+  --contract-module inventory.adapters.inbound.fastapi.contracts.reserve_http \
+  --context-field actor
+```
+
+- `Request` est un DTO Pydantic dédié aux champs clients (body pour POST, PUT
+  et PATCH, query pour GET et DELETE). Il doit déclarer `extra="forbid"`.
+- Chaque paramètre du chemin correspond à un champ scalaire du port. Le module
+  exporte son type `PathParam_<champ>`. Les champs hérités des modèles du
+  projet sont résolus par AST, avec les imports et la priorité de la
+  sous-classe. Les valeurs d'un `Literal` de chemin font partie du contrat
+  public ; seules les chaînes non vides utilisables dans un segment d'URL
+  sont acceptées. La recette vérifie leur égalité indépendamment de leur ordre.
+- `--context-field actor` réserve ce champ applicatif à `Depends(get_context)`.
+  La route injecte le résultat de la dépendance dans le mapper. Le DTO ne
+  peut déclarer ce champ ni ses alias ; un champ supplémentaire fourni par le
+  client est refusé. OpenAPI décrit le DTO, les chemins et le mécanisme de
+  sécurité déclaré par la dépendance. Pour GET et DELETE, une dépendance
+  de contexte qui déclare des paramètres ou une clé de sécurité dans la query
+  est refusée lors de l'enregistrement de la route. Utiliser une authentification
+  par en-tête ou cookie afin que la query reste réservée au DTO strict.
+- `to_application(payload, *, ...)` reçoit les chemins et le contexte par
+  leurs noms applicatifs. Une erreur de validation du mapper produit une 422
+  générique, sans les données de la commande enrichie. Les erreurs internes du
+  port et du présentateur suivent le traitement applicatif. `present_result(result)`
+  renvoie le type `Response`, qui peut être un DTO ou une collection typée de DTO.
+- Le mode explicite fonctionne aussi sans contexte serveur en omettant
+  `--context-field`, `Context` et `get_context`.
+
+Le composant et la route se conservent dans Git comme le port et son
+implémentation. Une seconde exposition préserve les fichiers existants, et
+`--dry-run` valide les choix et collisions avant toute écriture.
+
+## Rejeu FastAPI en CI
+
+Une exposition isolée enregistre dans la recette le manifeste résolu et
+`http_contract.version: 1`. Les paramètres de chemin sont décrits par leur
+nom et leur type scalaire canonique (par exemple `uuid.UUID`), la référence
+éventuelle au composant explicite et le champ de contexte serveur. Les choix
+HTTP et la composition sont enregistrés avec eux. Le CLI revalide les types
+des chemins lors d'une réexposition d'un port implémenté.
+
+Depuis un checkout du service :
+
+```bash
+target="$(mktemp -d)/inventory"
+arclith-cli replay arclith.recipe.yaml --dir "$target" --strict
+
+# Vérifier les artefacts dont le CLI assure la reproductibilité.
+diff .arclith/bindings/fastapi.json "$target/.arclith/bindings/fastapi.json"
+diff src/inventory/adapters/inbound/fastapi/bindings_generated.py \
+     "$target/src/inventory/adapters/inbound/fastapi/bindings_generated.py"
+diff src/inventory/infrastructure/use_cases_generated.py \
+     "$target/src/inventory/infrastructure/use_cases_generated.py"
+```
+
+Si le rejeu retrouve un port vierge créé par `add-usecase` alors que le port
+d'origine avait été implémenté, il reconstruit les artefacts détenus par le CLI
+à partir de la décision enregistrée. Le replay signale alors que les fichiers
+applicatifs sont à restaurer depuis le checkout du service avant son exécution.
+En mode automatique, restaurer aussi le contrat de transport, la route et les
+tests de contrat appartenant au développeur (ou relancer l'exposition sur le
+port restauré pour générer les fichiers absents). En mode explicite, la route
+standard est reconstruite et le module référencé doit être restauré depuis Git.
+Les champs métier, les validateurs, les valeurs par défaut et les secrets
+restent dans le code applicatif.
+
+Le test d'acceptation `cli/tests/test_fastapi_binding_replay.py` est exécuté
+par le job `CLI E2E Tests` sur chaque PR CLI. Il rejoue directement dans un
+dossier vide, compare ces trois artefacts octet par octet et exerce le mapping
+HTTP avec un faux port (deux UUID dans le chemin, un entier dans le body,
+identité injectée, résultat imbriqué et collection, tentative d'usurpation).
+
+Pour migrer une recette antérieure qui échoue sur un champ de chemin absent,
+relancer la même commande `expose-usecase` avec la version courante du CLI
+dans le checkout où le port est implémenté. Le manifeste est enrichi et
+l'étape de recette correspondante est mise à niveau en place. Relancer ensuite
+`replay --strict`. Les recettes simples antérieures restent rejouables et
+leurs entrées historiques conservent leur format dans le manifeste, y compris
+lorsqu'une autre liaison a déjà été migrée.

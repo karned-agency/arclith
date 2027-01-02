@@ -32,7 +32,7 @@ from arclith_cli.recipe import (
     snapshot_project_files,
 )
 from arclith_cli.recipe_models import Recipe, RecipeSecretRef
-from arclith_cli.usecase_binding import apply_binding, plan_binding
+from arclith_cli.usecase_binding import apply_binding, binding_recipe_args, plan_binding
 
 StepProgress = Callable[[int, int, GuideStep], None]
 
@@ -184,7 +184,7 @@ def _execute_usecase(step: GuideStep, project_dir: Path) -> _ExecutedStep:
 def _execute_binding(step: GuideStep, project_dir: Path) -> _ExecutedStep:
     binding = plan_binding(project_dir, **step.args)
     apply_binding(binding)
-    return _metadata(step.args)
+    return _metadata(binding_recipe_args(binding, dict(step.args)))
 
 
 def _execute_feature(step: GuideStep, project_dir: Path) -> _ExecutedStep:
