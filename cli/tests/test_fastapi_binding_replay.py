@@ -238,6 +238,10 @@ def test_legacy_simple_recipe_still_replays(project, tmp_path):
         replace(recipe, steps=(*recipe.steps[:-1], replace(step, args=legacy_args))),
         path,
     )
+    manifest_path = root / GENERATED[0]
+    manifest = json.loads(manifest_path.read_text())
+    manifest["bindings"][0].pop("http_contract")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     target = tmp_path / "legacy"
     result = _replay(root, runner, target)
     assert result.exit_code == 0, result.output
@@ -849,3 +853,297 @@ class GetNoteCommand(BaseCommand):
         .args["saved_entry"]["http_contract"]
     )
     assert metadata["path_parameters"] == [{"name": "note_id", "type": "int"}]
+
+
+def _rich_component() -> str:
+    return (
+        EXPLICIT_COMPONENT.replace("RESPONSE_TYPE", "NoteResponse")
+        .replace("RESULT_TYPE", "GetNoteResult")
+        .replace(
+            "PRESENTATION", "NoteResponse(item=ItemResponse(label=result.item.title))"
+        )
+    )
+
+
+def _register_context_route(root, runner, method="POST"):
+    result = _expose(
+        runner,
+        "--contract-module",
+        MODULE,
+        "--context-field",
+        "actor",
+        path="/v1/orgs/{org_id}/notes/{note_id}",
+        method=method,
+    )
+    assert result.exit_code == 0, result.output
+    return importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+
+
+def test_mapper_validation_does_not_disclose_injected_context(project):
+    root, runner = project
+    port = (
+        RICH_PORT.replace("RETURN_TYPE", "GetNoteResult")
+        .replace(
+            "from pydantic import BaseModel",
+            "from pydantic import BaseModel, model_validator",
+        )
+        .replace(
+            "    actor: Actor",
+            """    actor: Actor
+
+    @model_validator(mode="after")
+    def validate_request(self):
+        if self.count < 0:
+            raise ValueError(f"actor {self.actor.subject} cannot reserve this count")
+        return self""",
+        )
+    )
+    (root / PORT).write_text(port)
+    (root / COMPONENT).write_text(_rich_component())
+    registry = _register_context_route(root, runner)
+    received = []
+
+    class FakePort:
+        async def execute(self, command):
+            received.append(command)
+            raise AssertionError("Invalid input must not reach the port")
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    response = TestClient(api).post(
+        f"/v1/orgs/{uuid4()}/notes/{uuid4()}",
+        json={"count": -1},
+        headers={"Authorization": "Bearer valid-test-token"},
+    )
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": [
+            {"loc": ["request"], "msg": "Invalid request", "type": "value_error"}
+        ]
+    }
+    assert "actor" not in response.text and "verified-server-actor" not in response.text
+    assert received == []
+
+
+def test_port_validation_error_remains_an_internal_error(project):
+    root, runner = project
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", "GetNoteResult"))
+    (root / COMPONENT).write_text(_rich_component())
+    registry = _register_context_route(root, runner)
+    contracts = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.get_note")
+
+    class FakePort:
+        async def execute(self, command):
+            return contracts.GetNoteResult.model_validate(
+                {"internal": command.actor.subject}
+            )
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    response = TestClient(api, raise_server_exceptions=False).post(
+        f"/v1/orgs/{uuid4()}/notes/{uuid4()}",
+        json={"count": 2},
+        headers={"Authorization": "Bearer valid-test-token"},
+    )
+    assert response.status_code == 500
+    assert "verified-server-actor" not in response.text
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+@pytest.mark.parametrize("query_security", [False, True])
+def test_query_context_dependency_is_rejected_at_registration(
+    project, method, query_security
+):
+    root, runner = project
+    (root / PORT).write_text(RICH_PORT.replace("RETURN_TYPE", "GetNoteResult"))
+    component = _rich_component()
+    if query_security:
+        component += """
+from fastapi.security import APIKeyQuery
+
+
+def verify_key(api_key: Annotated[str, Security(APIKeyQuery(name="api_key"))]) -> Actor:
+    return Actor(subject=api_key)
+
+
+def get_context(context: Annotated[Actor, Security(verify_key)]) -> Actor:
+    return context
+"""
+    else:
+        component += """
+
+def get_context(api_key: str) -> Actor:
+    return Actor(subject=api_key)
+"""
+    (root / COMPONENT).write_text(component)
+    registry = _register_context_route(root, runner, method=method)
+    router = APIRouter(prefix="/v1")
+    with pytest.raises(
+        ValueError, match="GET/DELETE explicit context cannot consume query parameters"
+    ):
+        registry.register(router, get_note=object())
+    assert router.routes == []
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_renamed_port_replays_from_the_original_usecase_scaffold(
+    project, tmp_path, explicit
+):
+    root, runner = project
+    (root / PORT).write_text(MINIMAL_PORT.replace("GetNotePort", "ReadNotePort"))
+    implementation = root / f"src/{PACKAGE}/application/use_cases/get_note.py"
+    implementation.write_text(
+        implementation.read_text().replace("GetNotePort", "ReadNotePort")
+    )
+    options = []
+    if explicit:
+        (root / COMPONENT).write_text(_simple_component("get_note", "GetNote", "UUID"))
+        options = ["--contract-module", MODULE]
+    result = _expose(runner, *options)
+    assert result.exit_code == 0, result.output
+    target = tmp_path / "renamed-port"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)
+    assert "ReadNotePort" in (target / GENERATED[1]).read_text()
+    assert "ReadNotePort" in (target / GENERATED[2]).read_text()
+    assert "GetNotePort" in (target / PORT).read_text()
+
+    (root / PORT).write_text(MINIMAL_PORT.replace("GetNotePort", "OtherNotePort"))
+    implementation.write_text(
+        implementation.read_text().replace("ReadNotePort", "OtherNotePort")
+    )
+    before = snapshot_project_files(root)
+    result = _expose(runner, *options)
+    assert result.exit_code != 0
+    assert "different binding" in " ".join(result.output.split())
+    assert snapshot_project_files(root) == before
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_numeric_literal_path_is_rejected_before_writing(project, explicit):
+    root, runner = project
+    port = MINIMAL_PORT.replace(
+        "from typing import Protocol", "from typing import Literal, Protocol"
+    )
+    (root / PORT).write_text(port.replace("note_id: UUID", "note_id: Literal[1, 2]"))
+    options = []
+    if explicit:
+        (root / COMPONENT).write_text(
+            _simple_component(
+                "get_note",
+                "GetNote",
+                "Literal[1, 2]",
+                extra_import="from typing import Literal",
+            )
+        )
+        options = ["--contract-module", MODULE]
+    before = snapshot_project_files(root)
+    result = _expose(runner, *options, method="POST")
+    assert result.exit_code != 0
+    assert "Literal path values must be non-empty single-segment strings" in " ".join(
+        result.output.split()
+    )
+    assert snapshot_project_files(root) == before
+
+
+def test_string_literal_path_accepts_both_values_over_http(project):
+    root, runner = project
+    port = MINIMAL_PORT.replace(
+        "from typing import Protocol", "from typing import Literal, Protocol"
+    )
+    (root / PORT).write_text(
+        port.replace("note_id: UUID", "note_id: Literal['1', '2']")
+    )
+    (root / COMPONENT).write_text(
+        _simple_component(
+            "get_note",
+            "GetNote",
+            "Literal['1', '2']",
+            extra_import="from typing import Literal",
+        )
+    )
+    result = _expose(runner, "--contract-module", MODULE, method="POST")
+    assert result.exit_code == 0, result.output
+    contracts = importlib.import_module(f"{PACKAGE}.domain.ports.inbound.get_note")
+    registry = importlib.import_module(
+        f"{PACKAGE}.adapters.inbound.fastapi.bindings_generated"
+    )
+
+    class FakePort:
+        async def execute(self, command):
+            return contracts.GetNoteResult(title=command.note_id)
+
+    api = FastAPI()
+    router = APIRouter(prefix="/v1")
+    registry.register(router, get_note=FakePort())
+    api.include_router(router)
+    client = TestClient(api)
+    for value in ("1", "2"):
+        response = client.post(f"/v1/notes/{value}", json={})
+        assert response.status_code == 200 and response.json() == {"title": value}
+    assert client.post("/v1/notes/3", json={}).status_code == 422
+
+
+def test_partial_legacy_migration_preserves_all_generated_artifacts(project, tmp_path):
+    root, runner = project
+    result = runner.invoke(app, ["add-usecase", "ListNotes", "--no-entity"])
+    assert result.exit_code == 0, result.output
+    result = runner.invoke(
+        app,
+        [
+            "expose-usecase",
+            "list_notes",
+            "--via",
+            "fastapi",
+            "--feature",
+            "notes",
+            "--method",
+            "GET",
+            "--path",
+            "/v1/notes",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (root / PORT).write_text(MINIMAL_PORT)
+    assert _expose(runner).exit_code == 0
+
+    # Recreate the historical source manifest and recipe before migrating get_note.
+    manifest_path = root / GENERATED[0]
+    manifest = json.loads(manifest_path.read_text())
+    for entry in manifest["bindings"]:
+        entry.pop("http_contract")
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    recipe_path = root / "arclith.recipe.yaml"
+    recipe = load_recipe(recipe_path)
+    steps = tuple(
+        replace(
+            step,
+            args={
+                key: value
+                for key, value in step.args.items()
+                if key not in {"saved_entry", "source_scaffold"}
+            },
+        )
+        if step.command == "expose-usecase"
+        else step
+        for step in recipe.steps
+    )
+    save_recipe(replace(recipe, steps=steps), recipe_path)
+
+    result = _expose(runner)
+    assert result.exit_code == 0, result.output
+    manifest = json.loads(manifest_path.read_text())
+    by_usecase = {entry["usecase"]: entry for entry in manifest["bindings"]}
+    assert "http_contract" not in by_usecase["list_notes"]
+    assert by_usecase["get_note"]["http_contract"]["version"] == 1
+    target = tmp_path / "partial"
+    result = _replay(root, runner, target)
+    assert result.exit_code == 0, result.output
+    _assert_same_generated(root, target)

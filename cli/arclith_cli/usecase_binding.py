@@ -85,6 +85,7 @@ def plan_binding(
     context_field: str | None = None,
     saved_entry: dict | None = None,
     source_scaffold: bool | None = None,
+    preserve_legacy_format: bool = False,
 ) -> BindingPlan:
     """Validate all choices and collisions before any filesystem mutation."""
     batch = plan_bindings(
@@ -107,6 +108,7 @@ def plan_binding(
                 source_scaffold=source_scaffold,
             ),
         ),
+        preserve_legacy_format=preserve_legacy_format,
     )
     return BindingPlan(
         files=batch.files,
@@ -122,6 +124,8 @@ def plan_binding(
 def plan_bindings(
     project_dir: Path,
     requests: tuple[BindingRequest, ...],
+    *,
+    preserve_legacy_format: bool = False,
 ) -> BindingBatchPlan:
     """Preflight multiple bindings against one cumulative manifest before writes."""
     if not requests:
@@ -158,6 +162,8 @@ def plan_bindings(
             contract, options, entry, restore_only = resolve_binding_entry(
                 paths, request, prefix
             )
+            if preserve_legacy_format:
+                entry = _legacy_binding_entry(entries, entry)
             entries = _merge_entry(entries, entry, root, contract, options)
             developer_files, developer_preserved = _developer_files(
                 project_dir,
@@ -237,6 +243,18 @@ def _changed_files(planned: dict[Path, str]) -> dict[Path, str]:
         for path, content in planned.items()
         if not path.exists() or path.read_text(encoding="utf-8") != content
     }
+
+
+def _legacy_binding_entry(entries: list[dict], entry: dict) -> dict:
+    """Replay historical entries without migrating their manifest format."""
+    if entry.get("http_contract", {}).get("component") is not None:
+        return entry
+    if any(
+        item["usecase"] == entry["usecase"] and "http_contract" in item
+        for item in entries
+    ):
+        return entry
+    return {key: value for key, value in entry.items() if key != "http_contract"}
 
 
 def _merge_entry(

@@ -13,6 +13,7 @@ from arclith_cli.module_bindings import (
     node_line_or_module_end,
 )
 from arclith_cli.project_paths import ProjectPaths
+from arclith_cli.rename import EntityNames
 from arclith_cli.scaffold_templates import (
     render_entity_inbound_port_template,
     render_transverse_inbound_port_template,
@@ -155,20 +156,45 @@ def is_scaffold_port(paths: ProjectPaths, entry: dict) -> bool:
     path = paths.package_root.joinpath(*relative.split(".")).with_suffix(".py")
     if not path.resolve().is_relative_to(paths.root.resolve()) or not path.is_file():
         return False
-    name = entry["port"].removesuffix("Port")
     source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    name = _scaffold_class_name(tree, entry["usecase"])
+    if name is None:
+        return False
     if source == render_transverse_inbound_port_template(class_name=name):
         return True
-    for statement in ast.parse(source).body:
-        if not isinstance(statement, ast.ImportFrom) or statement.module is None:
-            continue
-        if not statement.module.startswith(paths.import_path("domain", "models") + "."):
-            continue
-        for alias in statement.names:
-            if source == render_entity_inbound_port_template(
-                class_name=name,
-                entity_class=alias.name,
-                entity_module=statement.module,
-            ):
-                return True
-    return False
+    model_prefix = paths.import_path("domain", "models") + "."
+    return any(
+        _matches_entity_scaffold(statement, source, name, model_prefix)
+        for statement in tree.body
+    )
+
+
+def _matches_entity_scaffold(
+    statement: ast.stmt, source: str, name: str, model_prefix: str
+) -> bool:
+    if not isinstance(statement, ast.ImportFrom) or statement.module is None:
+        return False
+    if not statement.module.startswith(model_prefix):
+        return False
+    return any(
+        source
+        == render_entity_inbound_port_template(
+            class_name=name,
+            entity_class=alias.name,
+            entity_module=statement.module,
+        )
+        for alias in statement.names
+    )
+
+
+def _scaffold_class_name(tree: ast.Module, usecase: str) -> str | None:
+    """Get the original scaffold name from its module and port declaration."""
+    names = [
+        node.name.removesuffix("Port")
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name.endswith("Port")
+    ]
+    if len(names) != 1 or EntityNames.from_input(names[0]).snake != usecase:
+        return None
+    return names[0]

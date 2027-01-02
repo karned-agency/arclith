@@ -10,6 +10,7 @@ from arclith_cli.binding_path_types import (
     literal_path_type,
     render_path_members,
     union_path_members,
+    url_literal_path_type,
 )
 from arclith_cli.import_origins import pydantic_base_model_references
 from arclith_cli.project_paths import ProjectPaths
@@ -118,7 +119,7 @@ class BindingAnnotationReferences:
         if name == "Annotated":
             return self._path_members(args[0])
         if name == "Literal":
-            literal = literal_path_type(args)
+            literal = url_literal_path_type(args)
             return frozenset({literal}) if literal is not None else None
         if name == "Optional" and len(args) == 1:
             return union_path_members(

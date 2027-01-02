@@ -170,7 +170,7 @@ def _build_entry(
 
 
 def _validate_scaffold_entry(saved: dict, entry: dict, request: BindingRequest) -> None:
-    for key in ("usecase", "port_module", "port", "binding_module", "options"):
+    for key in ("usecase", "port_module", "binding_module", "options"):
         if saved[key] != entry[key]:
             raise ValueError(
                 f"Saved binding {key} does not match the replayed use case"
@@ -198,6 +198,7 @@ def _restore_from_scaffold(
         request.source_scaffold is False
         or bool(metadata["path_parameters"])
         or request.contract_module is not None
+        or saved["port"] != entry["port"]
         or saved["factory"] != entry["factory"]
         or metadata["asynchronous"] != contract.asynchronous
     )

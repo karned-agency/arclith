@@ -229,16 +229,21 @@ arclith-cli expose-usecase reserve --via fastapi --feature reservations \
   exporte son type `PathParam_<champ>`. Les champs hérités des modèles du
   projet sont résolus par AST, avec les imports et la priorité de la
   sous-classe. Les valeurs d'un `Literal` de chemin font partie du contrat
-  public ; la recette les conserve et vérifie leur égalité indépendamment
-  de leur ordre.
+  public ; seules les chaînes non vides utilisables dans un segment d'URL
+  sont acceptées. La recette vérifie leur égalité indépendamment de leur ordre.
 - `--context-field actor` réserve ce champ applicatif à `Depends(get_context)`.
   La route injecte le résultat de la dépendance dans le mapper. Le DTO ne
   peut déclarer ce champ ni ses alias ; un champ supplémentaire fourni par le
   client est refusé. OpenAPI décrit le DTO, les chemins et le mécanisme de
-  sécurité déclaré par la dépendance.
+  sécurité déclaré par la dépendance. Pour GET et DELETE, une dépendance
+  de contexte qui déclare des paramètres ou une clé de sécurité dans la query
+  est refusée lors de l'enregistrement de la route. Utiliser une authentification
+  par en-tête ou cookie afin que la query reste réservée au DTO strict.
 - `to_application(payload, *, ...)` reçoit les chemins et le contexte par
-  leurs noms applicatifs. `present_result(result)` renvoie le type `Response`,
-  qui peut être un DTO ou une collection typée de DTO.
+  leurs noms applicatifs. Une erreur de validation du mapper produit une 422
+  générique, sans les données de la commande enrichie. Les erreurs internes du
+  port et du présentateur suivent le traitement applicatif. `present_result(result)`
+  renvoie le type `Response`, qui peut être un DTO ou une collection typée de DTO.
 - Le mode explicite fonctionne aussi sans contexte serveur en omettant
   `--context-field`, `Context` et `get_context`.
 
@@ -290,4 +295,6 @@ Pour migrer une recette antérieure qui échoue sur un champ de chemin absent,
 relancer la même commande `expose-usecase` avec la version courante du CLI
 dans le checkout où le port est implémenté. Le manifeste est enrichi et
 l'étape de recette correspondante est mise à niveau en place. Relancer ensuite
-`replay --strict`. Les recettes simples antérieures restent rejouables.
+`replay --strict`. Les recettes simples antérieures restent rejouables et
+leurs entrées historiques conservent leur format dans le manifeste, y compris
+lorsqu'une autre liaison a déjà été migrée.

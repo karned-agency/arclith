@@ -18,7 +18,7 @@ def render_explicit_binding(entry: dict) -> str:
         _render_request_validation(names, context),
     ]
     if context is not None:
-        sections.append(_render_context_validation(options, context))
+        sections.append(_render_context_validation(options, context, query))
     sections.append(_render_registration(entry, options, names, context, query))
     return "\n\n\n".join(sections) + "\n"
 
@@ -62,6 +62,10 @@ def _render_imports(
                 ")",
             ]
         )
+    if query and context is not None:
+        lines.append(
+            "from fastapi.openapi.models import APIKey as _APIKey, APIKeyIn as _APIKeyIn"
+        )
     lines.extend(
         [
             "from fastapi.exceptions import RequestValidationError as _RequestValidationError",
@@ -99,15 +103,40 @@ def _render_request_validation(names: tuple[str, ...], context: str | None) -> s
     """).strip()
 
 
-def _render_context_validation(options: BindingOptions, context: str) -> str:
-    return dedent(f"""
+def _render_context_validation(
+    options: BindingOptions,
+    context: str,
+    query: bool,
+) -> str:
+    lines = dedent(f"""
         def _validate_context() -> None:
             dependency = _get_dependant(path={options.http_path!r}, call=_get_context)
+            flat_dependency = _flatten_dependency(dependency)
             parameters = _dependency_parameters(dependency)
             accepts_context = any({context!r} in (field.name, field.alias) for field in parameters)
-            if _flatten_dependency(dependency).body_params or accepts_context:
+            if flat_dependency.body_params or accepts_context:
                 raise ValueError("Server context dependency cannot declare a body or client context field")
     """).strip()
+    if not query:
+        return lines
+    helper = dedent("""
+        def _is_query_security(call: object) -> bool:
+            model = getattr(call, "model", None)
+            return isinstance(model, _APIKey) and model.in_ == _APIKeyIn.query
+    """).strip()
+    guard = dedent("""
+        query_security = any(
+            _is_query_security(item.call)
+            for item in (flat_dependency, *flat_dependency.dependencies)
+        )
+        if flat_dependency.query_params or query_security:
+            raise ValueError(
+                "GET/DELETE explicit context cannot consume query parameters; "
+                "use header or cookie authentication"
+            )
+    """).strip()
+    validation = "\n".join((lines, indent(guard, "    ")))
+    return "\n\n\n".join((helper, validation))
 
 
 def _render_registration(
@@ -185,9 +214,11 @@ def _render_handler(
         [
             "    try:",
             f"        _command = _to_application({', '.join(arguments)})",
-            f"        _result = {await_call}use_case.execute(_command)",
-            "    except _ValidationError as exc:",
-            "        raise _RequestValidationError(exc.errors()) from exc",
+            "    except _ValidationError:",
+            "        raise _RequestValidationError([",
+            '            {"loc": ("request",), "msg": "Invalid request", "type": "value_error"},',
+            "        ]) from None",
+            f"    _result = {await_call}use_case.execute(_command)",
             "    return _present_result(_result)",
         ]
     )

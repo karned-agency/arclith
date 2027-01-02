@@ -34,6 +34,23 @@ def literal_path_type(arguments: Iterable[ast.expr]) -> str | None:
     return f"Literal[{','.join(sorted(values))}]"
 
 
+def url_literal_path_type(arguments: Iterable[ast.expr]) -> str | None:
+    """FastAPI receives path segments as strings, including Literal values."""
+    values = tuple(arguments)
+    if not all(_usable_url_segment(_literal_value(argument)) for argument in values):
+        return None
+    return literal_path_type(values)
+
+
+def _usable_url_segment(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and "/" not in value
+        and value not in {".", ".."}
+    )
+
+
 def _literal_value(argument: ast.expr) -> str | int | float | bool | None:
     try:
         value = ast.literal_eval(argument)
@@ -88,6 +105,6 @@ def _saved_path_members(node: ast.expr) -> frozenset[str] | None:
         and node.value.id == "Literal"
     ):
         args = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-        literal = literal_path_type(args)
+        literal = url_literal_path_type(args)
         return frozenset({literal}) if literal is not None else None
     return None

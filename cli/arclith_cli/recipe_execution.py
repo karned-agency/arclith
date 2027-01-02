@@ -45,7 +45,15 @@ def execute_binding_step(
         from arclith_cli.usecase_binding import apply_binding, plan_binding
 
         try:
-            plan = plan_binding(target_dir, **args)
+            plan = plan_binding(
+                target_dir,
+                **args,
+                preserve_legacy_format=(
+                    args.get("via") == "fastapi"
+                    and "saved_entry" not in args
+                    and args.get("contract_module") is None
+                ),
+            )
             apply_binding(plan)
             if plan.requires_developer_files:
                 Console().print(

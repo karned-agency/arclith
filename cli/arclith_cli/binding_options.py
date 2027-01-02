@@ -122,6 +122,7 @@ def _validate_transport_request(
         raise ValueError(
             "HTTP path parameters require scalar request fields: "
             + ", ".join(incompatible)
+            + " (Literal path values must be non-empty single-segment strings)"
         )
     if (
         via == "fastapi"
